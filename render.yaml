@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: botao-panico
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        value: file:/tmp/botao_panico.db
+      - key: FILAS_ATIVAS
+        value: "false"
+      - key: EXTERNAL_API_URL
+        value: https://nominatim.openstreetmap.org

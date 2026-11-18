@@ -50,7 +50,27 @@ go run ./cmd/api
 A API iniciará na porta padrão `8080` (REST) e `50051` (gRPC).
 *(Opcional: defina a variável `PORT=8081` caso a porta 8080 já esteja em uso por outro serviço local).*
 
-### 3. Teste Rápido com Dados Fictícios
+### 3. Publicar no Render
+
+O repositório inclui `Dockerfile` e `render.yaml` prontos para um Web Service do
+Render. O Blueprint desativa RabbitMQ por padrão (`FILAS_ATIVAS=false`) para que
+a API REST publique e funcione sem um broker externo.
+
+1. Faça o push das alterações para o GitHub.
+2. No Render, escolha **New > Blueprint** e selecione este repositório.
+3. Confirme a criação do serviço `botao-panico`.
+4. Aguarde o deploy e use a URL gerada pelo Render, por exemplo:
+   `https://botao-panico.onrender.com/health`.
+
+Para recursos completos com RabbitMQ, configure `FILAS_ATIVAS=true` e forneça
+`AMQP_URL` apontando para uma instância RabbitMQ acessível pelo Render.
+
+O SQLite usa `/tmp/botao_panico.db` no Blueprint. Esse banco pode ser perdido
+quando o serviço reinicia no plano gratuito. Para persistência, monte um Render
+Disk em `/var/data` e configure `DATABASE_URL=file:/var/data/botao_panico.db`.
+
+### 4. Teste Rápido com Dados Fictícios
+
 Em outro terminal, envie um acionamento simulado:
 
 **Linux / macOS / Git Bash (curl):**
