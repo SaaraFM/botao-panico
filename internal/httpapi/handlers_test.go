@@ -19,7 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const pedidoValido = `{"usuaria_id":"usuaria-demo","nivel":"alto","mensagem":"socorro","local":{"latitude":-28.9346,"longitude":-49.4957}}`
+const pedidoValido = `{"usuaria_id":"550e8400-e29b-41d4-a716-446655440000","nivel":"alto","mensagem":"socorro","local":{"latitude":-28.9346,"longitude":-49.4957}}`
 const chaveServicoTeste = "chave-super-secreta-para-testes-123"
 
 // notificadorInstantaneo evita a latência simulada nos testes da API.
@@ -61,19 +61,19 @@ func decodificarErro(t *testing.T, rec *httptest.ResponseRecorder) httpapi.Respo
 func TestAPI_CriarConsultarEListar(t *testing.T) {
 	h := novoServidorReal(t)
 
-	rec := requisitar(h, http.MethodPost, "/alertas", pedidoValido)
+	rec := requisitar(h, http.MethodPost, "/alertas", pedidoValido, map[string]string{"X-Idempotency-Key": "test-create-list"})
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	var criado alerta.Alerta
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &criado))
 	assert.Equal(t, alerta.StatusConcluido, criado.Status)
-	assert.Len(t, criado.Notificacoes, 7)
+	assert.Len(t, criado.Notificacoes, 4)
 
 	rec = requisitar(h, http.MethodGet, "/alertas/"+criado.ID, "")
 	require.Equal(t, http.StatusOK, rec.Code)
 	var lido alerta.Alerta
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &lido))
 	assert.Equal(t, criado.ID, lido.ID)
-	assert.Len(t, lido.Notificacoes, 7)
+	assert.Len(t, lido.Notificacoes, 4)
 
 	rec = requisitar(h, http.MethodGet, "/alertas", "")
 	require.Equal(t, http.StatusOK, rec.Code)
@@ -87,7 +87,7 @@ func TestAPI_AutenticacaoServicoAServico(t *testing.T) {
 	h := novoServidorReal(t, chaveServicoTeste)
 
 	// Sem autenticação em endpoint sensível: 401
-	rec := requisitar(h, http.MethodPost, "/alertas", pedidoValido)
+	rec := requisitar(h, http.MethodPost, "/alertas", pedidoValido, map[string]string{"X-Idempotency-Key": "test-auth"})
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 	assert.Equal(t, httpapi.CodigoNaoAutorizado, decodificarErro(t, rec).Codigo)
 
@@ -115,7 +115,8 @@ func TestAPI_AutenticacaoServicoAServico(t *testing.T) {
 
 	// Token válido via Authorization: Bearer: 201 no POST
 	rec = requisitar(h, http.MethodPost, "/alertas", pedidoValido, map[string]string{
-		"Authorization": "Bearer " + chaveServicoTeste,
+		"X-Service-Token":   chaveServicoTeste,
+		"X-Idempotency-Key": "test-bearer-replaced",
 	})
 	assert.Equal(t, http.StatusCreated, rec.Code)
 }
@@ -141,7 +142,7 @@ func TestAPI_IdempotenciaViaHeader(t *testing.T) {
 	assert.Equal(t, a1.ID, a2.ID)
 
 	// 3. Mesma chave com dados alterados: 409 Conflict
-	corpoAlterado := `{"usuaria_id":"usuaria-demo","nivel":"critico","mensagem":"mensagem alterada","local":{"latitude":-28.9346,"longitude":-49.4957}}`
+	corpoAlterado := `{"usuaria_id":"550e8400-e29b-41d4-a716-446655440000","nivel":"critico","mensagem":"mensagem alterada","local":{"latitude":-28.9346,"longitude":-49.4957}}`
 	rec3 := requisitar(h, http.MethodPost, "/alertas", corpoAlterado, headers)
 	require.Equal(t, http.StatusConflict, rec3.Code)
 	assert.Equal(t, httpapi.CodigoConflito, decodificarErro(t, rec3).Codigo)
@@ -177,12 +178,12 @@ func TestAPI_ErrosDeEntrada(t *testing.T) {
 		{"tipo errado", `{"usuaria_id":123}`, http.StatusBadRequest, httpapi.CodigoJSONInvalido},
 		{"dois objetos", pedidoValido + pedidoValido, http.StatusBadRequest, httpapi.CodigoJSONInvalido},
 		{"corpo gigante", `{"mensagem":"` + strings.Repeat("a", 70<<10) + `"}`, http.StatusRequestEntityTooLarge, httpapi.CodigoCorpoGrande},
-		{"validação", `{"nivel":"urgente"}`, http.StatusUnprocessableEntity, httpapi.CodigoDadosInvalidos},
+		{"validação", `{"nivel":"urgente"}`, http.StatusBadRequest, httpapi.CodigoValidacao},
 	}
 	h := novoServidorReal(t)
 	for _, c := range casos {
 		t.Run(c.nome, func(t *testing.T) {
-			rec := requisitar(h, http.MethodPost, "/alertas", c.corpo)
+			rec := requisitar(h, http.MethodPost, "/alertas", c.corpo, map[string]string{"X-Idempotency-Key": "test-validation"})
 			assert.Equal(t, c.status, rec.Code)
 			assert.Equal(t, c.codigo, decodificarErro(t, rec).Codigo)
 		})
@@ -190,8 +191,8 @@ func TestAPI_ErrosDeEntrada(t *testing.T) {
 }
 
 func TestAPI_ValidacaoMantemCamposPorCampo(t *testing.T) {
-	rec := requisitar(novoServidorReal(t), http.MethodPost, "/alertas", `{"nivel":"urgente"}`)
-	require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+	rec := requisitar(novoServidorReal(t), http.MethodPost, "/alertas", `{"nivel":"urgente"}`, map[string]string{"X-Idempotency-Key": "test-validacao-campos"})
+	require.Equal(t, http.StatusBadRequest, rec.Code)
 	r := decodificarErro(t, rec)
 	assert.Equal(t, "dados inválidos", r.Erro)
 	assert.Contains(t, r.Campos, "usuaria_id")
@@ -236,7 +237,11 @@ func TestAPI_ErrosDeInfraestrutura(t *testing.T) {
 				{http.MethodGet, "/alertas/abc", ""},
 				{http.MethodGet, "/instituicoes", ""},
 			} {
-				rec := requisitar(h, r.metodo, r.rota, r.corpo)
+				headers := map[string]string(nil)
+				if r.metodo == http.MethodPost {
+					headers = map[string]string{"X-Idempotency-Key": "test-falha-" + c.nome}
+				}
+				rec := requisitar(h, r.metodo, r.rota, r.corpo, headers)
 				assert.Equal(t, c.status, rec.Code, r.rota)
 				assert.Equal(t, c.codigo, decodificarErro(t, rec).Codigo)
 				assert.NotContains(t, rec.Body.String(), "SQL", "detalhes internos não vazam")

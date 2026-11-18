@@ -10,5 +10,13 @@ services:
         value: file:/tmp/botao_panico.db
       - key: FILAS_ATIVAS
         value: "false"
+      - key: EXIGIR_AUTENTICACAO
+        value: "true"
+      - key: PANIC_SERVICE_KEY
+        generateValue: true
       - key: EXTERNAL_API_URL
         value: https://nominatim.openstreetmap.org
+      - key: EXTERNAL_API_TIMEOUT
+        value: "2s"
+      - key: NOTIFICATION_TIMEOUT
+        value: "4s"

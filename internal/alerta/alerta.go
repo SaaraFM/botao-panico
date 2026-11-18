@@ -107,7 +107,7 @@ type Alerta struct {
 	Notificacoes     []ResultadoEnvio   `json:"notificacoes"`
 	InstituicoesAlvo []InstituicaoApoio `json:"instituicoes_alvo,omitempty"`
 	// Replay indica se o alerta foi recuperado por idempotência sem novo processamento.
-	Replay bool `json:"-"`
+	Replay bool `json:"replay"`
 }
 
 // Copia devolve uma cópia profunda do alerta (slices inclusive), para que

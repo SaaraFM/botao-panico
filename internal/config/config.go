@@ -117,7 +117,7 @@ func CarregarDe(buscar func(string) (string, bool)) (Config, error) {
 		URLBanco:           ler("DATABASE_URL", URLBancoPadrao),
 		URLAPIExterna:      ler("EXTERNAL_API_URL", URLAPIExternaPadrao),
 		AgenteAPIExterna:   ler("EXTERNAL_API_USER_AGENT", AgentePadrao),
-		ChaveServico:       ler("SERVICE_KEY", ""),
+		ChaveServico:       ler("PANIC_SERVICE_KEY", ler("SERVICE_KEY", "")),
 		ExigirAutenticacao: lerBool(ler("EXIGIR_AUTENTICACAO", "false")),
 
 		// RabbitMQ
@@ -231,13 +231,13 @@ func CarregarDe(buscar func(string) (string, bool)) (Config, error) {
 		errs = append(errs, fmt.Errorf("NOMINATIM_INTERVALO_MINIMO: %w", err))
 	}
 
-	// Segurança: se a autenticação estiver ativada explicitamente ou se SERVICE_KEY for informada,
+	// Segurança: se a autenticação estiver ativada explicitamente ou se PANIC_SERVICE_KEY/SERVICE_KEY for informada,
 	// valida para impedir que falhas de configuração exponham endpoints sensíveis por engano.
 	if cfg.ExigirAutenticacao || cfg.ChaveServico != "" {
 		if cfg.ChaveServico == "" {
-			errs = append(errs, errors.New("EXIGIR_AUTENTICACAO está ativa, mas SERVICE_KEY está vazia: o servidor não pode iniciar sem credencial válida"))
+			errs = append(errs, errors.New("EXIGIR_AUTENTICACAO está ativa, mas PANIC_SERVICE_KEY está vazia: o servidor não pode iniciar sem credencial válida"))
 		} else if len(cfg.ChaveServico) < MinimoCaracteresChave {
-			errs = append(errs, fmt.Errorf("SERVICE_KEY insegura: requer no mínimo %d caracteres (possui %d)", MinimoCaracteresChave, len(cfg.ChaveServico)))
+			errs = append(errs, fmt.Errorf("PANIC_SERVICE_KEY insegura: requer no mínimo %d caracteres (possui %d)", MinimoCaracteresChave, len(cfg.ChaveServico)))
 		}
 	}
 
@@ -337,4 +337,3 @@ func lerBool(valor string) bool {
 	b, _ := strconv.ParseBool(strings.TrimSpace(valor))
 	return b
 }
-

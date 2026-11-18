@@ -102,14 +102,7 @@ func isLocalhost(remoteAddr string) bool {
 
 // extrairToken obtém a credencial enviada via X-Service-Token ou Authorization: Bearer.
 func extrairToken(r *http.Request) string {
-	if tok := strings.TrimSpace(r.Header.Get("X-Service-Token")); tok != "" {
-		return tok
-	}
-	auth := strings.TrimSpace(r.Header.Get("Authorization"))
-	if len(auth) > 7 && strings.EqualFold(auth[:7], "bearer ") {
-		return strings.TrimSpace(auth[7:])
-	}
-	return ""
+	return strings.TrimSpace(r.Header.Get("X-Service-Token"))
 }
 
 // validarTokenConstante compara o token recebido com a credencial esperada em tempo constante,

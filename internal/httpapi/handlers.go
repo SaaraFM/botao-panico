@@ -95,6 +95,25 @@ func (s *Servidor) saude(w http.ResponseWriter, _ *http.Request) {
 	responderJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+func uuidValidoREST(valor string) bool {
+	if len(valor) != 36 {
+		return false
+	}
+	for i := 0; i < len(valor); i++ {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if valor[i] != '-' {
+				return false
+			}
+			continue
+		}
+		c := valor[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
 // statusDetalhado é o health check aprofundado (readiness) com status dos componentes.
 func (s *Servidor) statusDetalhado(w http.ResponseWriter, r *http.Request) {
 	statusGeral := "ok"
@@ -158,10 +177,35 @@ func (s *Servidor) criarAlerta(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Permite enviar a chave de idempotência tanto via cabeçalho HTTP quanto no payload
-	if chaveHeader := strings.TrimSpace(r.Header.Get("X-Idempotency-Key")); chaveHeader != "" && pedido.ChaveIdempotencia == "" {
-		pedido.ChaveIdempotencia = chaveHeader
+	if strings.TrimSpace(pedido.UsuariaID) != "" && !uuidValidoREST(pedido.UsuariaID) {
+		responderJSON(w, http.StatusBadRequest, RespostaErro{
+			Erro:   "dados inválidos",
+			Codigo: CodigoValidacao,
+			Campos: map[string]string{"usuaria_id": "deve ser um UUID válido"},
+		})
+		return
 	}
+
+	chaveHeader := strings.TrimSpace(r.Header.Get("X-Idempotency-Key"))
+	if chaveHeader == "" {
+		responderJSON(w, http.StatusBadRequest, RespostaErro{
+			Erro:   "dados inválidos",
+			Codigo: CodigoValidacao,
+			Campos: map[string]string{"X-Idempotency-Key": "é obrigatório"},
+		})
+		return
+	}
+	if pedido.ChaveIdempotencia != "" && pedido.ChaveIdempotencia != chaveHeader {
+		responderJSON(w, http.StatusBadRequest, RespostaErro{
+			Erro:   "dados inválidos",
+			Codigo: CodigoValidacao,
+			Campos: map[string]string{
+				"chave_idempotencia": "deve ser igual a X-Idempotency-Key",
+			},
+		})
+		return
+	}
+	pedido.ChaveIdempotencia = chaveHeader
 
 	a, err := s.servico.Acionar(r.Context(), pedido)
 	if err != nil {

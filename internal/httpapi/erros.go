@@ -14,6 +14,7 @@ const (
 	CodigoJSONInvalido      = "JSON_INVALIDO"
 	CodigoCorpoGrande       = "CORPO_MUITO_GRANDE"
 	CodigoDadosInvalidos    = "DADOS_INVALIDOS"
+	CodigoValidacao         = "VALIDACAO"
 	CodigoNaoAutorizado     = "NAO_AUTORIZADO"
 	CodigoConflito          = "CONFLITO"
 	CodigoNaoEncontrado     = "NAO_ENCONTRADO"
@@ -46,7 +47,7 @@ func traduzirErro(err error) *erroHTTP {
 	switch {
 	// --- erros de negócio ---
 	case errors.As(err, &validacao):
-		e := novoErro(http.StatusUnprocessableEntity, CodigoDadosInvalidos, "dados inválidos")
+		e := novoErro(http.StatusBadRequest, CodigoValidacao, "dados inválidos")
 		e.corpo.Campos = validacao.Campos
 		return e
 	case errors.Is(err, alerta.ErrConflitoIdempotencia):
