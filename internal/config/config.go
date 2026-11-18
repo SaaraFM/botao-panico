@@ -41,11 +41,11 @@ type Config struct {
 	TimeoutWorker          time.Duration // WORKER_SHUTDOWN_TIMEOUT
 
 	// Configurações de E-mail Demonstrativo Acadêmico (FASE 6 - Desativado por padrão)
-	EmailDemoAtivo bool   // EMAIL_DEMO_ATIVO (padrão: false)
-	SMTPHost       string // SMTP_HOST
-	SMTPPorta      string // SMTP_PORT (padrão: 587)
-	SMTPUsuario    string // SMTP_USER
-	SMTPSenha      string // SMTP_PASS
+	EmailDemoAtivo                bool          // EMAIL_DEMO_ATIVO (padrão: false)
+	SMTPHost                      string        // SMTP_HOST
+	SMTPPorta                     string        // SMTP_PORT (padrão: 587)
+	SMTPUsuario                   string        // SMTP_USER
+	SMTPSenha                     string        // SMTP_PASS
 	SMTPRemetente                 string        // SMTP_FROM
 	EmailDestinatariosAutorizados []string      // EMAIL_DESTINATARIOS_AUTORIZADOS
 	EmailDemoMaxPorHora           int           // EMAIL_DEMO_MAX_POR_HORA (padrão: 5)
@@ -91,8 +91,8 @@ const (
 	CircuitBreakerMaxFalhasPadrao          = 3
 	CircuitBreakerTimeoutRecuperacaoPadrao = 10 * time.Second
 	NominatimIntervaloMinimoPadrao         = 1 * time.Second
-	MetricasAtivasPadrao                = true
-	MetricasAcessoLocalIrrestritoPadrao = true
+	MetricasAtivasPadrao                   = true
+	MetricasAcessoLocalIrrestritoPadrao    = true
 )
 
 // Carregar lê as variáveis usando os.LookupEnv.
@@ -118,7 +118,7 @@ func CarregarDe(buscar func(string) (string, bool)) (Config, error) {
 		URLAPIExterna:      ler("EXTERNAL_API_URL", URLAPIExternaPadrao),
 		AgenteAPIExterna:   ler("EXTERNAL_API_USER_AGENT", AgentePadrao),
 		ChaveServico:       ler("PANIC_SERVICE_KEY", ler("SERVICE_KEY", "")),
-		ExigirAutenticacao: lerBool(ler("EXIGIR_AUTENTICACAO", "false")),
+		ExigirAutenticacao: lerBool(ler("EXIGIR_AUTENTICACAO", "true")),
 
 		// RabbitMQ
 		FilasAtivas:            lerBool(ler("FILAS_ATIVAS", "true")),

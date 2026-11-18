@@ -91,7 +91,17 @@ func (s *Servidor) Rotas() http.Handler {
 }
 
 // saude é o health check simples (liveness) do serviço.
-func (s *Servidor) saude(w http.ResponseWriter, _ *http.Request) {
+func (s *Servidor) saude(w http.ResponseWriter, r *http.Request) {
+	if s.verificadorSaude != nil {
+		for _, componente := range s.verificadorSaude(r.Context()) {
+			if estado, ok := componente.(map[string]any); ok {
+				if status, ok := estado["status"].(string); ok && status != "ok" {
+					responderJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "degradado"})
+					return
+				}
+			}
+		}
+	}
 	responderJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 

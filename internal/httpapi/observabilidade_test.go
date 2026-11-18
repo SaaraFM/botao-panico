@@ -108,6 +108,12 @@ func TestStatusReadiness(t *testing.T) {
 	var resp2 map[string]any
 	require.NoError(t, json.Unmarshal(rec2.Body.Bytes(), &resp2))
 	assert.Equal(t, "degradado", resp2["status"])
+
+	reqHealth := httptest.NewRequest("GET", "/health", nil)
+	recHealth := httptest.NewRecorder()
+	srvDegradado.Rotas().ServeHTTP(recHealth, reqHealth)
+	assert.Equal(t, http.StatusServiceUnavailable, recHealth.Code)
+	assert.JSONEq(t, `{"status":"degradado"}`, recHealth.Body.String())
 }
 
 func TestCorrelationID_PropagacaoHeaders(t *testing.T) {
@@ -210,9 +216,9 @@ func TestMetricas_ProtecaoDadosSensiveis(t *testing.T) {
 	metricas := observabilidade.NovaMetricas()
 	servico := &fakeServicoAlertas{
 		alertaRetorno: alerta.Alerta{
-			ID:                 "alerta-super-secreto-999",
-			UsuariaID:          "usuaria-vitima-confidencial",
-			Mensagem:           "socorro estou em perigo na rua x",
+			ID:        "alerta-super-secreto-999",
+			UsuariaID: "usuaria-vitima-confidencial",
+			Mensagem:  "socorro estou em perigo na rua x",
 			Local:     alerta.Localizacao{Latitude: -28.9346, Longitude: -49.4957},
 		},
 	}

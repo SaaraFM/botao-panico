@@ -200,9 +200,10 @@ func TestValidacao_Item3_CorrelationID_E2E_ComS2S(t *testing.T) {
 	h := srv.Rotas()
 
 	// 1. Requisição à API sem chave S2S deve retornar 401
-	payload := `{"usuaria_id":"demo-val-1","nivel":"alto","mensagem":"perigo","local":{"latitude":-28.93,"longitude":-49.49}}`
+	payload := `{"usuaria_id":"550e8400-e29b-41d4-a716-446655440000","nivel":"alto","mensagem":"perigo","local":{"latitude":-28.93,"longitude":-49.49}}`
 	reqSemAuth := httptest.NewRequest("POST", "/alertas", strings.NewReader(payload))
 	reqSemAuth.Header.Set("Content-Type", "application/json")
+	reqSemAuth.Header.Set("X-Idempotency-Key", "observabilidade-e2e-001")
 	recSemAuth := httptest.NewRecorder()
 	h.ServeHTTP(recSemAuth, reqSemAuth)
 	assert.Equal(t, http.StatusUnauthorized, recSemAuth.Code)
@@ -212,6 +213,7 @@ func TestValidacao_Item3_CorrelationID_E2E_ComS2S(t *testing.T) {
 	reqAutenticada := httptest.NewRequest("POST", "/alertas", strings.NewReader(payload))
 	reqAutenticada.Header.Set("Content-Type", "application/json")
 	reqAutenticada.Header.Set("X-Service-Token", chaveS2STeste)
+	reqAutenticada.Header.Set("X-Idempotency-Key", "observabilidade-e2e-001")
 	reqAutenticada.Header.Set("X-Correlation-ID", correlationEsperado)
 	recAutenticada := httptest.NewRecorder()
 	h.ServeHTTP(recAutenticada, reqAutenticada)
@@ -364,7 +366,7 @@ func TestValidacao_Item6_ProtecaoPrivacidade_Em_Metrics_E_Status(t *testing.T) {
 
 	// Cria alerta com dados privados e ID específico
 	dadosSensíveis := alerta.PedidoAlerta{
-		UsuariaID: "usuaria-protegida-cpf-123456",
+		UsuariaID: "550e8400-e29b-41d4-a716-446655440001",
 		Nivel:     alerta.RiscoCritico,
 		Mensagem:  "socorro rua residencial secreta",
 		Local: alerta.Localizacao{
@@ -376,6 +378,7 @@ func TestValidacao_Item6_ProtecaoPrivacidade_Em_Metrics_E_Status(t *testing.T) {
 	reqCriar := httptest.NewRequest("POST", "/alertas", strings.NewReader(string(corpoJSON)))
 	reqCriar.Header.Set("Content-Type", "application/json")
 	reqCriar.Header.Set("X-Service-Token", "chave-secreta-s2s-privacidade")
+	reqCriar.Header.Set("X-Idempotency-Key", "observabilidade-privacidade-001")
 	recCriar := httptest.NewRecorder()
 	h.ServeHTTP(recCriar, reqCriar)
 	assert.Equal(t, http.StatusCreated, recCriar.Code)

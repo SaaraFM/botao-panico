@@ -364,9 +364,10 @@ func TestFila_IntegracaoRESTComModoAssincrono(t *testing.T) {
 	srv := httpapi.NovoServidor(servico)
 	handler := srv.Rotas()
 
-	corpo := `{"usuaria_id":"usuaria-demo","nivel":"alto","mensagem":"perigo","local":{"latitude":-28.93,"longitude":-49.49}}`
+	corpo := `{"usuaria_id":"550e8400-e29b-41d4-a716-446655440000","nivel":"alto","mensagem":"perigo","local":{"latitude":-28.93,"longitude":-49.49}}`
 	req := httptest.NewRequest("POST", "/alertas", strings.NewReader(corpo))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Idempotency-Key", "fila-rest-integracao-001")
 	rec := httptest.NewRecorder()
 
 	handler.ServeHTTP(rec, req)

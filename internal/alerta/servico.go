@@ -113,6 +113,21 @@ func (s *Servico) obterTrava(chave string) func() {
 	}
 }
 
+func (s *Servico) resolverColisaoIdempotencia(ctx context.Context, pedido PedidoAlerta, erroOriginal error) (Alerta, error) {
+	if pedido.ChaveIdempotencia == "" {
+		return Alerta{}, erroOriginal
+	}
+	existente, err := s.repositorio.BuscarPorChaveIdempotencia(ctx, pedido.ChaveIdempotencia)
+	if err != nil {
+		return Alerta{}, erroOriginal
+	}
+	if existente.HashRequisicao != pedido.HashConteudo() {
+		return Alerta{}, ErrConflitoIdempotencia
+	}
+	existente.Replay = true
+	return existente, nil
+}
+
 // Acionar processa um pedido de botão de pânico de ponta a ponta.
 //
 // O alerta é montado numa variável LOCAL desta goroutine e só chega ao
@@ -190,10 +205,10 @@ func (s *Servico) Acionar(ctx context.Context, pedido PedidoAlerta) (Alerta, err
 
 		envelope := Envelope{
 			CorrelationID: corrID,
-			Evento:    "alerta.criado",
-			Versao:    1,
-			IDEvento:  "evt-" + eventoID,
-			EmitidoEm: agora.UTC(),
+			Evento:        "alerta.criado",
+			Versao:        1,
+			IDEvento:      "evt-" + eventoID,
+			EmitidoEm:     agora.UTC(),
 			Dados: DadosEvento{
 				TarefaID:  "tarefa-" + tarefaID,
 				AlertaID:  a.ID,
@@ -220,6 +235,13 @@ func (s *Servico) Acionar(ctx context.Context, pedido PedidoAlerta) (Alerta, err
 
 		// Gravação atômica: Alerta + Tarefa Outbox no mesmo commit do SQLite
 		if err := s.repositorio.SalvarAlertaComOutbox(ctx, a, tarefa); err != nil {
+			if pedido.ChaveIdempotencia != "" {
+				if existente, colisao := s.resolverColisaoIdempotencia(ctx, pedido, err); colisao == nil {
+					return existente, nil
+				} else if errors.Is(colisao, ErrConflitoIdempotencia) {
+					return Alerta{}, colisao
+				}
+			}
 			return Alerta{}, fmt.Errorf("registrar alerta e outbox: %w", err)
 		}
 
@@ -248,6 +270,13 @@ func (s *Servico) Acionar(ctx context.Context, pedido PedidoAlerta) (Alerta, err
 
 	// FLUXO SÍNCRONO CONCORRENTE (compatibilidade de testes e execução sem broker)
 	if err := s.repositorio.SalvarAlerta(ctx, a); err != nil {
+		if pedido.ChaveIdempotencia != "" {
+			if existente, colisao := s.resolverColisaoIdempotencia(ctx, pedido, err); colisao == nil {
+				return existente, nil
+			} else if errors.Is(colisao, ErrConflitoIdempotencia) {
+				return Alerta{}, colisao
+			}
+		}
 		return Alerta{}, fmt.Errorf("registrar alerta: %w", err)
 	}
 

@@ -17,7 +17,9 @@ func fonte(vars map[string]string) func(string) (string, bool) {
 }
 
 func TestCarregar_Padroes(t *testing.T) {
-	cfg, err := config.CarregarDe(fonte(nil))
+	cfg, err := config.CarregarDe(fonte(map[string]string{
+		"PANIC_SERVICE_KEY": "segredo-super-seguro-com-mais-de-32-caracteres",
+	}))
 	require.NoError(t, err)
 	assert.Equal(t, "8080", cfg.Porta)
 	assert.Equal(t, "50051", cfg.PortaGRPC)
@@ -28,9 +30,9 @@ func TestCarregar_Padroes(t *testing.T) {
 	assert.Equal(t, 3*time.Second, cfg.TimeoutAPIExterna)
 	assert.Equal(t, 5*time.Second, cfg.TimeoutNotificacoes)
 	assert.True(t, cfg.GeocodificacaoAtiva())
-	assert.False(t, cfg.AutenticacaoAtiva())
-	assert.Empty(t, cfg.ChaveServico)
-	assert.False(t, cfg.ExigirAutenticacao)
+	assert.True(t, cfg.AutenticacaoAtiva())
+	assert.NotEmpty(t, cfg.ChaveServico)
+	assert.True(t, cfg.ExigirAutenticacao)
 	assert.True(t, cfg.FilasAtivas)
 	assert.Equal(t, "amqp://guest:guest@127.0.0.1:5672/", cfg.AMQPURL)
 	assert.Equal(t, "panico.eventos", cfg.ExchangeEventos)
@@ -56,13 +58,13 @@ func TestCarregar_Personalizado(t *testing.T) {
 		"PORT": "9000", "GRPC_PORT": "9001", "GRPC_HOST": "127.0.0.1",
 		"DATABASE_URL": "file:/tmp/x.db", "EXTERNAL_API_URL": "",
 		"EXTERNAL_API_TIMEOUT": "750ms", "NOTIFICATION_TIMEOUT": "2s",
-		"SERVICE_KEY":  "segredo-super-seguro-com-mais-de-16-chars",
-		"FILAS_ATIVAS": "false",
+		"SERVICE_KEY":                         "segredo-super-seguro-com-mais-de-16-chars",
+		"FILAS_ATIVAS":                        "false",
 		"CIRCUIT_BREAKER_MAX_FALHAS":          "5",
 		"CIRCUIT_BREAKER_TIMEOUT_RECUPERACAO": "20s",
-		"NOMINATIM_INTERVALO_MINIMO":         "500ms",
-		"METRICAS_ATIVAS":                    "false",
-		"METRICAS_ACESSO_LOCAL_IRRESTRITO":   "false",
+		"NOMINATIM_INTERVALO_MINIMO":          "500ms",
+		"METRICAS_ATIVAS":                     "false",
+		"METRICAS_ACESSO_LOCAL_IRRESTRITO":    "false",
 	}))
 	require.NoError(t, err)
 	assert.False(t, cfg.FilasAtivas)
@@ -102,11 +104,12 @@ func TestCarregar_SegurancaAutenticacao(t *testing.T) {
 		"SERVICE_KEY": "chave-curta",
 	}))
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "SERVICE_KEY insegura")
+	assert.Contains(t, err.Error(), "PANIC_SERVICE_KEY insegura")
 }
 
 func TestCarregar_FilasMensageriaRabbitMQ(t *testing.T) {
 	cfg, err := config.CarregarDe(fonte(map[string]string{
+		"PANIC_SERVICE_KEY":                 "segredo-super-seguro-com-mais-de-32-caracteres",
 		"FILAS_ATIVAS":                      "true",
 		"AMQP_URL":                          "amqp://usuario:senha@10.0.0.2:5672/",
 		"RABBITMQ_EXCHANGE":                 "custom.eventos",
@@ -142,9 +145,10 @@ func TestCarregar_EmailDemoValidacao(t *testing.T) {
 
 	// Com SMTP configurado corretamente
 	cfg, err := config.CarregarDe(fonte(map[string]string{
-		"EMAIL_DEMO_ATIVO": "true",
-		"SMTP_HOST":        "smtp.gmail.com",
-		"SMTP_FROM":        "teste@demo.local",
+		"PANIC_SERVICE_KEY": "segredo-super-seguro-com-mais-de-32-caracteres",
+		"EMAIL_DEMO_ATIVO":  "true",
+		"SMTP_HOST":         "smtp.gmail.com",
+		"SMTP_FROM":         "teste@demo.local",
 	}))
 	require.NoError(t, err)
 	assert.True(t, cfg.EmailDemoAtivo)
@@ -158,6 +162,7 @@ func TestCarregar_EmailDemoValidacao(t *testing.T) {
 
 	// Configuração personalizada de destinatários e rate limit
 	cfgCustom, err := config.CarregarDe(fonte(map[string]string{
+		"PANIC_SERVICE_KEY":               "segredo-super-seguro-com-mais-de-32-caracteres",
 		"EMAIL_DEMO_ATIVO":                "true",
 		"SMTP_HOST":                       "smtp.provedor.com",
 		"SMTP_FROM":                       "alerta@provedor.com",
