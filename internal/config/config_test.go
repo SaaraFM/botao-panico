@@ -217,3 +217,49 @@ func TestCarregar_CircuitBreakerInvalido(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "NOMINATIM_INTERVALO_MINIMO")
 }
+
+func TestCarregar_ServiceDiscoveryOpcional(t *testing.T) {
+	cfgPadrao, err := config.CarregarDe(fonte(map[string]string{
+		"EXIGIR_AUTENTICACAO": "false",
+	}))
+	require.NoError(t, err)
+	assert.False(t, cfgPadrao.DiscoveryAtivo())
+	assert.Equal(t, "http://localhost:8080", cfgPadrao.EnderecoProprio())
+
+	cfgAtivo, err := config.CarregarDe(fonte(map[string]string{
+		"EXIGIR_AUTENTICACAO": "false",
+		"PORT":                "8081",
+		"REGISTRY_URL":        "http://127.0.0.1:9500/",
+		"SERVICE_ADDR":        "http://127.0.0.1:8081/",
+	}))
+	require.NoError(t, err)
+	assert.True(t, cfgAtivo.DiscoveryAtivo())
+	assert.Equal(t, "http://127.0.0.1:9500", cfgAtivo.RegistryURL)
+	assert.Equal(t, "http://127.0.0.1:8081", cfgAtivo.EnderecoProprio())
+
+	_, err = config.CarregarDe(fonte(map[string]string{
+		"EXIGIR_AUTENTICACAO": "false",
+		"REGISTRY_URL":        "endereco-invalido",
+	}))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "REGISTRY_URL")
+}
+
+func TestCarregar_JWTOpcionalERetrocompativel(t *testing.T) {
+	cfgJWT, err := config.CarregarDe(fonte(map[string]string{
+		"EXIGIR_AUTENTICACAO": "true",
+		"JWT_SECRET":          "segredo-jwt-seguro-minimo-16-chars",
+		"JWT_ISSUER":          "plataforma-mulher",
+	}))
+	require.NoError(t, err)
+	assert.True(t, cfgJWT.AutenticacaoAtiva())
+	assert.Equal(t, "segredo-jwt-seguro-minimo-16-chars", cfgJWT.JWTSegredo)
+	assert.Equal(t, "plataforma-mulher", cfgJWT.JWTIssuer)
+
+	_, err = config.CarregarDe(fonte(map[string]string{
+		"EXIGIR_AUTENTICACAO": "false",
+		"JWT_SECRET":          "curto",
+	}))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "JWT_SECRET")
+}

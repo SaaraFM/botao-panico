@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/plataforma-mulher/botao-panico/internal/autenticacao"
 	"github.com/plataforma-mulher/botao-panico/internal/observabilidade"
 )
 
@@ -48,12 +49,15 @@ func LoggingMiddleware(proximo http.Handler, metricas ...*observabilidade.Metric
 			corrID = r.Header.Get("X-Request-ID")
 		}
 		corrID = observabilidade.ExtrairOuGerarCorrelationID(corrID)
+		traceparent := observabilidade.ExtrairOuGerarTraceparent(r.Header.Get("traceparent"))
 
 		w.Header().Set("X-Request-ID", corrID)
 		w.Header().Set("X-Correlation-ID", corrID)
+		w.Header().Set("traceparent", traceparent)
 
-		ctxComCorrelation := observabilidade.InjetarCorrelationID(r.Context(), corrID)
-		r = r.WithContext(ctxComCorrelation)
+		ctxComRastreio := observabilidade.InjetarCorrelationID(r.Context(), corrID)
+		ctxComRastreio = observabilidade.InjetarTraceparent(ctxComRastreio, traceparent)
+		r = r.WithContext(ctxComRastreio)
 
 		rec := &gravadorStatus{ResponseWriter: w, status: http.StatusOK}
 		proximo.ServeHTTP(rec, r)
@@ -67,6 +71,7 @@ func LoggingMiddleware(proximo http.Handler, metricas ...*observabilidade.Metric
 		slog.Info("http_request",
 			"correlation_id", corrID,
 			"request_id", corrID,
+			"traceparent", traceparent,
 			"metodo", r.Method,
 			"rota", r.URL.Path,
 			"status", rec.status,
@@ -81,7 +86,7 @@ func corsMiddleware(proximo http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Service-Token, X-Idempotency-Key, X-Request-ID, X-Correlation-ID")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Service-Token, X-Idempotency-Key, X-Request-ID, X-Correlation-ID, traceparent")
 
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
@@ -123,23 +128,72 @@ func validarTokenConstante(fornecido, esperado string) bool {
 
 // autenticar protege endpoints sensíveis, rejeitando requisições sem credenciais válidas.
 func (s *Servidor) autenticar(proximo http.HandlerFunc) http.HandlerFunc {
+	return s.autenticarComEscopo("", proximo)
+}
+
+// autenticarComEscopo valida S2S (X-Service-Token / Bearer SERVICE_KEY, mantendo 100% de
+// compatibilidade com a Plataforma da Mulher) ou JWT HS256 (Authorization: Bearer <jwt>)
+// com verificação de expiração, issuer e escopo (401 vs 403).
+func (s *Servidor) autenticarComEscopo(escopo string, proximo http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		// Se a chave não foi configurada nesta instância (ex.: testes unitários sem auth), repassa
-		if s.chaveServico == "" {
+		// Se nenhuma credencial foi configurada nesta instância (ex.: dev/testes locais sem auth), repassa
+		if (!s.aceitarChaveEstatica || s.chaveServico == "") && len(s.jwtSegredo) == 0 {
 			proximo(w, r)
 			return
 		}
 
-		token := extrairToken(r)
-		if token == "" || !validarTokenConstante(token, s.chaveServico) {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="botao-panico", error="invalid_token"`)
-			responderJSON(w, http.StatusUnauthorized, RespostaErro{
-				Erro:   "autenticação obrigatória: credencial de serviço ausente ou inválida",
-				Codigo: CodigoNaoAutorizado,
-			})
+		// 1. Caminho S2S explícito via X-Service-Token (contrato exato da Plataforma da Mulher)
+		if tokServico := strings.TrimSpace(r.Header.Get("X-Service-Token")); tokServico != "" {
+			if s.aceitarChaveEstatica && s.chaveServico != "" && validarTokenConstante(tokServico, s.chaveServico) {
+				proximo(w, r)
+				return
+			}
+			responderNaoAutorizado(w, "autenticação obrigatória: credencial de serviço inválida")
 			return
 		}
 
-		proximo(w, r)
+		// 2. Caminho Authorization: Bearer (aceita chave S2S legada quando habilitada ou JWT HS256)
+		auth := strings.TrimSpace(r.Header.Get("Authorization"))
+		if len(auth) > 7 && strings.EqualFold(auth[:7], "bearer ") {
+			bearer := strings.TrimSpace(auth[7:])
+			if bearer != "" {
+				if s.aceitarChaveEstatica && s.chaveServico != "" && validarTokenConstante(bearer, s.chaveServico) {
+					proximo(w, r)
+					return
+				}
+				if len(s.jwtSegredo) > 0 {
+					claims, err := autenticacao.Verificar(bearer, s.jwtSegredo)
+					if err != nil {
+						responderNaoAutorizado(w, "token de acesso inválido ou expirado")
+						return
+					}
+					if s.jwtIssuer != "" && claims.Issuer != s.jwtIssuer {
+						responderNaoAutorizado(w, "token de acesso emitido por emissor não reconhecido")
+						return
+					}
+					if escopo != "" && !claims.HasScope(escopo) {
+						w.Header().Set("WWW-Authenticate", `Bearer realm="botao-panico", error="insufficient_scope", scope="`+escopo+`"`)
+						responderJSON(w, http.StatusForbidden, RespostaErro{
+							Erro:   "acesso negado: token válido, mas sem o escopo exigido",
+							Codigo: CodigoProibido,
+						})
+						return
+					}
+					ctx := autenticacao.InjetarClaims(r.Context(), claims)
+					proximo(w, r.WithContext(ctx))
+					return
+				}
+			}
+		}
+
+		responderNaoAutorizado(w, "autenticação obrigatória: credencial de serviço ausente ou inválida")
 	}
+}
+
+func responderNaoAutorizado(w http.ResponseWriter, msg string) {
+	w.Header().Set("WWW-Authenticate", `Bearer realm="botao-panico", error="invalid_token"`)
+	responderJSON(w, http.StatusUnauthorized, RespostaErro{
+		Erro:   msg,
+		Codigo: CodigoNaoAutorizado,
+	})
 }

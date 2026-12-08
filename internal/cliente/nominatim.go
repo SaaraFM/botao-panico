@@ -33,16 +33,18 @@ var (
 const tamanhoMaximoResposta = 1 << 20 // 1 MiB
 
 // OpcoesNominatim reúne os parâmetros de configuração do client Nominatim,
-// incluindo limites do Circuit Breaker e intervalo mínimo do rate limiter.
+// incluindo limites do Circuit Breaker, retry seletivo com backoff e rate limiter.
 type OpcoesNominatim struct {
-	URLBase            string
-	Agente             string
-	Timeout            time.Duration
-	MaxFalhasCB        int
-	TimeoutRecuperacao time.Duration
-	IntervaloMinimo    time.Duration
-	ClienteHTTP        *http.Client
-	Metricas           *observabilidade.Metricas
+	URLBase             string
+	Agente              string
+	Timeout             time.Duration
+	MaxFalhasCB         int
+	TimeoutRecuperacao  time.Duration
+	IntervaloMinimo     time.Duration
+	MaxTentativasRetry  int
+	BackoffInicialRetry time.Duration
+	ClienteHTTP         *http.Client
+	Metricas            *observabilidade.Metricas
 }
 
 // Nominatim consulta a geocodificação reversa do OpenStreetMap
@@ -50,13 +52,15 @@ type OpcoesNominatim struct {
 // endereço aproximado das coordenadas do alerta. Só latitude e longitude
 // são enviadas — nenhum dado pessoal da usuária sai do serviço.
 //
-// Protegido por Circuit Breaker (Closed, Open, Half-Open) e Rate Limiter (política OSM).
+// Protegido por Circuit Breaker (Closed, Open, Half-Open), Retry seletivo e Rate Limiter.
 type Nominatim struct {
-	urlBase        string
-	agente         string
-	clienteHT      *http.Client
-	circuitBreaker *resiliencia.CircuitBreaker
-	limitador      *resiliencia.LimitadorTaxa
+	urlBase             string
+	agente              string
+	clienteHT           *http.Client
+	circuitBreaker      *resiliencia.CircuitBreaker
+	limitador           *resiliencia.LimitadorTaxa
+	maxTentativasRetry  int
+	backoffInicialRetry time.Duration
 }
 
 // NovoNominatimComOpcoes instancia o client Nominatim com controle completo de resiliência.
@@ -115,12 +119,23 @@ func NovoNominatimComOpcoes(opts OpcoesNominatim) *Nominatim {
 
 	lim := resiliencia.NovoLimitadorTaxa(opts.IntervaloMinimo)
 
+	maxRetries := opts.MaxTentativasRetry
+	if maxRetries <= 0 {
+		maxRetries = 1
+	}
+	backoffRetry := opts.BackoffInicialRetry
+	if backoffRetry <= 0 {
+		backoffRetry = 150 * time.Millisecond
+	}
+
 	return &Nominatim{
-		urlBase:        strings.TrimRight(opts.URLBase, "/"),
-		agente:         opts.Agente,
-		clienteHT:      clHT,
-		circuitBreaker: cb,
-		limitador:      lim,
+		urlBase:             strings.TrimRight(opts.URLBase, "/"),
+		agente:              opts.Agente,
+		clienteHT:           clHT,
+		circuitBreaker:      cb,
+		limitador:           lim,
+		maxTentativasRetry:  maxRetries,
+		backoffInicialRetry: backoffRetry,
 	}
 }
 
@@ -166,13 +181,24 @@ func (n *Nominatim) EnderecoAproximado(ctx context.Context, local alerta.Localiz
 			return err
 		}
 
-		// 2. Executa a chamada HTTP protegida
-		end, errReq := n.executarRequisicaoHTTP(ctx, local)
-		if errReq != nil {
-			return errReq
-		}
-		endereco = end
-		return nil
+		// 2. Executa a chamada HTTP protegida com retry seletivo (apenas erros transitórios)
+		errRetry := resiliencia.ExecutarComRetry(ctx, resiliencia.OpcoesRetry{
+			Nome:           "nominatim-osm",
+			MaxTentativas:  n.maxTentativasRetry,
+			BackoffInicial: n.backoffInicialRetry,
+			BackoffMaximo:  500 * time.Millisecond,
+			DeveRetentar: func(err error) bool {
+				return errors.Is(err, ErrTimeout) || errors.Is(err, ErrServicoIndisponivel)
+			},
+		}, func() error {
+			end, errReq := n.executarRequisicaoHTTP(ctx, local)
+			if errReq != nil {
+				return errReq
+			}
+			endereco = end
+			return nil
+		})
+		return errRetry
 	})
 
 	if err != nil {
@@ -195,6 +221,7 @@ func (n *Nominatim) executarRequisicaoHTTP(ctx context.Context, local alerta.Loc
 	}
 	req.Header.Set("User-Agent", n.agente)
 	req.Header.Set("Accept", "application/json")
+	observabilidade.InjetarHeadersRastreamento(ctx, req.Header)
 
 	resp, err := n.clienteHT.Do(req)
 	if err != nil {

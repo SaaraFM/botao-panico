@@ -1,17 +1,13 @@
-# Docker Compose para o microserviço Botão de Pânico (Semana 13 CIT7219)
+# Docker Compose para o microserviço Botão de Pânico (Semanas 13 e 16 CIT7219)
 #
-# Sobe o broker RabbitMQ oficial com o painel de gerenciamento web (Management Plugin).
+# Sobe o broker RabbitMQ e o microserviço Go com healthcheck e depends_on saudável.
 #
 # Uso:
-#   docker compose up -d          # Inicia em segundo plano
-#   docker compose ps             # Verifica o estado e o healthcheck
-#   docker compose logs -f        # Acompanha os logs do RabbitMQ
-#   docker compose down           # Encerra o contêiner preservando o volume
-#   docker compose down -v        # Encerra e limpa todos os dados persistidos
-#
-# Painel Web: http://localhost:15672
-# Usuário padrão: guest
-# Senha padrão: guest
+#   docker compose up -d --build          # Sobe RabbitMQ + API Go em containers
+#   docker compose up -d rabbitmq         # Sobe apenas o RabbitMQ (para rodar Go localmente com go run)
+#   docker compose ps                     # Verifica o estado e os healthchecks
+#   docker compose logs -f                # Acompanha os logs estruturados
+#   docker compose down                   # Encerra preservando os volumes
 
 services:
   rabbitmq:
@@ -33,6 +29,43 @@ services:
       timeout: 5s
       retries: 12
 
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: botao-panico-api
+    restart: unless-stopped
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${PORT:-8081}:8080"
+    environment:
+      PORT: "8080"
+      GRPC_PORT: "50051"
+      GRPC_HOST: "0.0.0.0"
+      DATABASE_URL: "file:/data/botao_panico.db"
+      FILAS_ATIVAS: "true"
+      AMQP_URL: "amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASS:-guest}@rabbitmq:5672/"
+      EXIGIR_AUTENTICACAO: "${EXIGIR_AUTENTICACAO:-false}"
+      PANIC_SERVICE_KEY: "${PANIC_SERVICE_KEY:-}"
+      ACEITAR_CHAVE_ESTATICA: "${ACEITAR_CHAVE_ESTATICA:-true}"
+      JWT_SECRET: "${JWT_SECRET:-}"
+      JWT_ISSUER: "${JWT_ISSUER:-}"
+      EXTERNAL_API_URL: "${EXTERNAL_API_URL:-https://nominatim.openstreetmap.org}"
+      EXTERNAL_API_TIMEOUT: "${EXTERNAL_API_TIMEOUT:-3s}"
+      EXTERNAL_API_RETRY_MAX: "${EXTERNAL_API_RETRY_MAX:-2}"
+      HTTP_RATE_LIMIT_MAX: "${HTTP_RATE_LIMIT_MAX:-60}"
+    volumes:
+      - api_data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
 volumes:
   rabbitmq_data:
+    driver: local
+  api_data:
     driver: local

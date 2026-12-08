@@ -25,6 +25,7 @@ import (
 	"github.com/plataforma-mulher/botao-panico/internal/armazenamento"
 	"github.com/plataforma-mulher/botao-panico/internal/cliente"
 	"github.com/plataforma-mulher/botao-panico/internal/config"
+	"github.com/plataforma-mulher/botao-panico/internal/discovery"
 	"github.com/plataforma-mulher/botao-panico/internal/fila"
 	"github.com/plataforma-mulher/botao-panico/internal/grpcapi"
 	"github.com/plataforma-mulher/botao-panico/internal/httpapi"
@@ -49,15 +50,18 @@ func main() {
 }
 
 func executar() error {
-	cfg, err := config.Carregar()
-	if err != nil {
-		return err
-	}
-
 	// Graceful Shutdown: captura sinais do sistema operacional (Ctrl+C / SIGINT e SIGTERM)
 	// criando um context.Context que é cancelado de forma ordenada ao receber o encerramento.
 	ctx, parar := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer parar()
+	return executarComContexto(ctx)
+}
+
+func executarComContexto(ctx context.Context) error {
+	cfg, err := config.Carregar()
+	if err != nil {
+		return err
+	}
 
 	slog.Info("iniciando microserviço do botão de pânico",
 		"porta_rest", cfg.Porta,
@@ -98,6 +102,7 @@ func executar() error {
 			MaxFalhasCB:        cfg.CircuitBreakerMaxFalhas,
 			TimeoutRecuperacao: cfg.CircuitBreakerTimeoutRecuperacao,
 			IntervaloMinimo:    cfg.NominatimIntervaloMinimo,
+			MaxTentativasRetry: cfg.ExternalAPIRetryMax,
 			Metricas:           metricas,
 		})
 	}
@@ -109,11 +114,11 @@ func executar() error {
 	var emailDemo *notificacao.EmailDemoNotificador
 	if cfg.EmailDemoAtivo {
 		emailDemo = notificacao.NovoEmailDemoNotificador(notificacao.ConfigEmailDemo{
-			Ativo:     true,
-			Host:      cfg.SMTPHost,
-			Porta:     cfg.SMTPPorta,
-			Usuario:   cfg.SMTPUsuario,
-			Senha:     cfg.SMTPSenha,
+			Ativo:                    true,
+			Host:                     cfg.SMTPHost,
+			Porta:                    cfg.SMTPPorta,
+			Usuario:                  cfg.SMTPUsuario,
+			Senha:                    cfg.SMTPSenha,
 			Remetente:                cfg.SMTPRemetente,
 			DestinatariosAutorizados: cfg.EmailDestinatariosAutorizados,
 			MaxEnvios:                cfg.EmailDemoMaxPorHora,
@@ -127,7 +132,7 @@ func executar() error {
 			"smtp_host", cfg.SMTPHost,
 			"exigir_tls", cfg.SMTPExigirTLS,
 			"max_envios_hora", cfg.EmailDemoMaxPorHora,
-			)
+		)
 	}
 
 	// 6. Mensageria RabbitMQ AMQP 0-9-1 (Semana 13 CIT7219)
@@ -138,7 +143,7 @@ func executar() error {
 
 	if cfg.FilasAtivas {
 		var errRabbit error
-		gerRabbitMQ, errRabbit = fila.NovoGerenciadorRabbitMQ(fila.OpcoesRabbitMQ{
+		gerRabbitMQ, errRabbit = fila.ConectarComRetentativas(ctx, fila.OpcoesRabbitMQ{
 			URL:                    cfg.AMQPURL,
 			ExchangeEventos:        cfg.ExchangeEventos,
 			ExchangeDLX:            cfg.ExchangeDLX,
@@ -147,7 +152,7 @@ func executar() error {
 			FilaAuditoria:          cfg.FilaAuditoria,
 			RoutingKeyAuditoria:    cfg.RoutingKeyAuditoria,
 			FilaDLQ:                cfg.FilaDLQ,
-		})
+		}, 10, 2*time.Second)
 		if errRabbit != nil {
 			return fmt.Errorf("inicializar infraestrutura rabbitmq: %w", errRabbit)
 		}
@@ -218,10 +223,16 @@ func executar() error {
 		}
 		return comps
 	}
+	aceitarEstatica := cfg.AceitarChaveEstatica
 	servidorHTTP := &http.Server{
-		Addr:              ":" + cfg.Porta,
+		Addr: ":" + cfg.Porta,
 		Handler: httpapi.NovoServidorComOpcoes(servico, httpapi.OpcoesServidor{
 			ChaveServico:                  cfg.ChaveServico,
+			AceitarChaveEstatica:          &aceitarEstatica,
+			JWTSegredo:                    cfg.JWTSegredo,
+			JWTIssuer:                     cfg.JWTIssuer,
+			RateLimitMax:                  cfg.HTTPRateLimitMax,
+			RateLimitJanela:               cfg.HTTPRateLimitJanela,
 			Metricas:                      metricas,
 			MetricasAtivas:                cfg.MetricasAtivas,
 			MetricasAcessoLocalIrrestrito: cfg.MetricasAcessoLocalIrrestrito,
@@ -283,6 +294,32 @@ func executar() error {
 		}
 	}()
 
+	// Auto-registro opcional no Service Registry (Semana 16 CIT7219).
+	// Só executa quando REGISTRY_URL está explicitamente configurado; caso contrário, não altera o boot.
+	var clienteDiscovery *discovery.Cliente
+	var instanciaDiscovery discovery.Instancia
+	if cfg.DiscoveryAtivo() {
+		clienteDiscovery = discovery.NovoCliente(cfg.RegistryURL)
+		instanciaDiscovery = discovery.Instancia{
+			Service: "botao-panico",
+			Addr:    cfg.EnderecoProprio(),
+		}
+		ctxReg, cancelarReg := context.WithTimeout(ctx, 3*time.Second)
+		if err := clienteDiscovery.Registrar(ctxReg, instanciaDiscovery); err != nil {
+			slog.Warn("discovery: falha ao registrar instância no boot; serviço segue operando normalmente",
+				"registry_url", cfg.RegistryURL,
+				"erro", err,
+			)
+		} else {
+			slog.Info("discovery: instância registrada no Service Registry",
+				"registry_url", cfg.RegistryURL,
+				"servico", instanciaDiscovery.Service,
+				"endereco", instanciaDiscovery.Addr,
+			)
+		}
+		cancelarReg()
+	}
+
 	select {
 	case err := <-erroServidor:
 		return err
@@ -290,6 +327,10 @@ func executar() error {
 		slog.Info("encerrando servidores REST, gRPC e mensageria RabbitMQ...")
 		ctxDesligar, cancelarDesligar := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancelarDesligar()
+
+		if clienteDiscovery != nil {
+			_ = clienteDiscovery.Remover(ctxDesligar, instanciaDiscovery)
+		}
 
 		// Encerramento gracioso gRPC
 		servidorGRPC.GracefulStop()
@@ -315,4 +356,3 @@ func executar() error {
 		return errHTTP
 	}
 }
-

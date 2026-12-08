@@ -56,10 +56,22 @@ type Config struct {
 	CircuitBreakerMaxFalhas          int           // CIRCUIT_BREAKER_MAX_FALHAS (padrão: 3)
 	CircuitBreakerTimeoutRecuperacao time.Duration // CIRCUIT_BREAKER_TIMEOUT_RECUPERACAO (padrão: 10s)
 	NominatimIntervaloMinimo         time.Duration // NOMINATIM_INTERVALO_MINIMO (padrão: 1s, política OSM)
+	ExternalAPIRetryMax              int           // EXTERNAL_API_RETRY_MAX (padrão: 2)
+	HTTPRateLimitMax                 int           // HTTP_RATE_LIMIT_MAX (padrão: 60 por janela; 0 desativa)
+	HTTPRateLimitJanela              time.Duration // HTTP_RATE_LIMIT_JANELA (padrão: 1m)
 
 	// Configurações de Observabilidade e Métricas Prometheus
 	MetricasAtivas                bool // METRICAS_ATIVAS (padrão: true)
 	MetricasAcessoLocalIrrestrito bool // METRICAS_ACESSO_LOCAL_IRRESTRITO (padrão: true)
+
+	// Configurações opcionais de Service Discovery (Semana 16 CIT7219)
+	RegistryURL string // REGISTRY_URL (vazio desativa o auto-registro)
+	ServiceAddr string // SERVICE_ADDR (ex.: http://localhost:8081)
+
+	// Configurações opcionais de autenticação JWT (Semana 15 CIT7219)
+	AceitarChaveEstatica bool   // ACEITAR_CHAVE_ESTATICA (padrão: true para compatibilidade S2S)
+	JWTSegredo           string // JWT_SECRET (vazio desativa validação JWT, mantendo S2S)
+	JWTIssuer            string // JWT_ISSUER (emissor esperado opcional)
 }
 
 // Valores padrão para desenvolvimento local.
@@ -91,6 +103,9 @@ const (
 	CircuitBreakerMaxFalhasPadrao          = 3
 	CircuitBreakerTimeoutRecuperacaoPadrao = 10 * time.Second
 	NominatimIntervaloMinimoPadrao         = 1 * time.Second
+	ExternalAPIRetryMaxPadrao              = 2
+	HTTPRateLimitMaxPadrao                 = 60
+	HTTPRateLimitJanelaPadrao              = time.Minute
 	MetricasAtivasPadrao                   = true
 	MetricasAcessoLocalIrrestritoPadrao    = true
 )
@@ -143,6 +158,15 @@ func CarregarDe(buscar func(string) (string, bool)) (Config, error) {
 		// Observabilidade e Métricas
 		MetricasAtivas:                lerBool(ler("METRICAS_ATIVAS", "true")),
 		MetricasAcessoLocalIrrestrito: lerBool(ler("METRICAS_ACESSO_LOCAL_IRRESTRITO", "true")),
+
+		// Service Discovery (opcional)
+		RegistryURL: strings.TrimRight(ler("REGISTRY_URL", ""), "/"),
+		ServiceAddr: strings.TrimRight(ler("SERVICE_ADDR", ""), "/"),
+
+		// Autenticação JWT (opcional / retrocompatível com S2S)
+		AceitarChaveEstatica: lerBool(ler("ACEITAR_CHAVE_ESTATICA", "true")),
+		JWTSegredo:           ler("JWT_SECRET", ""),
+		JWTIssuer:            ler("JWT_ISSUER", ""),
 	}
 
 	rawDests := ler("EMAIL_DESTINATARIOS_AUTORIZADOS", EmailAutorizadoDemo)
@@ -201,6 +225,12 @@ func CarregarDe(buscar func(string) (string, bool)) (Config, error) {
 			errs = append(errs, errors.New("EXTERNAL_API_USER_AGENT não pode ser vazio"))
 		}
 	}
+	if cfg.RegistryURL != "" {
+		u, err := url.Parse(cfg.RegistryURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			errs = append(errs, fmt.Errorf("REGISTRY_URL inválida %q: use http(s)://host", cfg.RegistryURL))
+		}
+	}
 
 	var err error
 	if cfg.TimeoutAPIExterna, err = lerDuracao(ler("EXTERNAL_API_TIMEOUT", ""), TimeoutAPIExternaPadrao); err != nil {
@@ -231,14 +261,38 @@ func CarregarDe(buscar func(string) (string, bool)) (Config, error) {
 		errs = append(errs, fmt.Errorf("NOMINATIM_INTERVALO_MINIMO: %w", err))
 	}
 
-	// Segurança: se a autenticação estiver ativada explicitamente ou se PANIC_SERVICE_KEY/SERVICE_KEY for informada,
+	if retryMax, err := strconv.Atoi(ler("EXTERNAL_API_RETRY_MAX", strconv.Itoa(ExternalAPIRetryMaxPadrao))); err == nil && retryMax >= 1 {
+		cfg.ExternalAPIRetryMax = retryMax
+	} else if err != nil {
+		errs = append(errs, fmt.Errorf("EXTERNAL_API_RETRY_MAX inválido: %w", err))
+	} else {
+		cfg.ExternalAPIRetryMax = ExternalAPIRetryMaxPadrao
+	}
+
+	if rlMax, err := strconv.Atoi(ler("HTTP_RATE_LIMIT_MAX", strconv.Itoa(HTTPRateLimitMaxPadrao))); err == nil && rlMax >= 0 {
+		cfg.HTTPRateLimitMax = rlMax
+	} else if err != nil {
+		errs = append(errs, fmt.Errorf("HTTP_RATE_LIMIT_MAX inválido: %w", err))
+	} else {
+		cfg.HTTPRateLimitMax = HTTPRateLimitMaxPadrao
+	}
+
+	if rlJanela, err := lerDuracao(ler("HTTP_RATE_LIMIT_JANELA", ""), HTTPRateLimitJanelaPadrao); err == nil {
+		cfg.HTTPRateLimitJanela = rlJanela
+	} else {
+		errs = append(errs, fmt.Errorf("HTTP_RATE_LIMIT_JANELA: %w", err))
+	}
+
+	// Segurança: se a autenticação estiver ativada explicitamente ou se PANIC_SERVICE_KEY/SERVICE_KEY/JWT_SECRET for informada,
 	// valida para impedir que falhas de configuração exponham endpoints sensíveis por engano.
-	if cfg.ExigirAutenticacao || cfg.ChaveServico != "" {
-		if cfg.ChaveServico == "" {
-			errs = append(errs, errors.New("EXIGIR_AUTENTICACAO está ativa, mas PANIC_SERVICE_KEY está vazia: o servidor não pode iniciar sem credencial válida"))
-		} else if len(cfg.ChaveServico) < MinimoCaracteresChave {
-			errs = append(errs, fmt.Errorf("PANIC_SERVICE_KEY insegura: requer no mínimo %d caracteres (possui %d)", MinimoCaracteresChave, len(cfg.ChaveServico)))
-		}
+	if cfg.ExigirAutenticacao && cfg.ChaveServico == "" && cfg.JWTSegredo == "" {
+		errs = append(errs, errors.New("EXIGIR_AUTENTICACAO está ativa, mas PANIC_SERVICE_KEY está vazia: o servidor não pode iniciar sem credencial válida"))
+	}
+	if cfg.ChaveServico != "" && len(cfg.ChaveServico) < MinimoCaracteresChave {
+		errs = append(errs, fmt.Errorf("PANIC_SERVICE_KEY insegura: requer no mínimo %d caracteres (possui %d)", MinimoCaracteresChave, len(cfg.ChaveServico)))
+	}
+	if cfg.JWTSegredo != "" && len(cfg.JWTSegredo) < MinimoCaracteresChave {
+		errs = append(errs, fmt.Errorf("JWT_SECRET insegura: requer no mínimo %d caracteres (possui %d)", MinimoCaracteresChave, len(cfg.JWTSegredo)))
 	}
 
 	// Validação das credenciais do Modo B de e-mail se ativado
@@ -278,9 +332,22 @@ func (c Config) GeocodificacaoAtiva() bool {
 	return c.URLAPIExterna != ""
 }
 
-// AutenticacaoAtiva indica se a autenticação serviço-a-serviço está configurada.
+// AutenticacaoAtiva indica se a autenticação S2S ou JWT está configurada.
 func (c Config) AutenticacaoAtiva() bool {
-	return c.ChaveServico != ""
+	return c.ChaveServico != "" || c.JWTSegredo != ""
+}
+
+// DiscoveryAtivo indica se o auto-registro em um Service Registry foi configurado.
+func (c Config) DiscoveryAtivo() bool {
+	return c.RegistryURL != ""
+}
+
+// EnderecoProprio devolve a URL base deste serviço para registro no Service Discovery.
+func (c Config) EnderecoProprio() string {
+	if c.ServiceAddr != "" {
+		return c.ServiceAddr
+	}
+	return "http://localhost:" + c.Porta
 }
 
 // DestinatarioAutorizado verifica se o e-mail está na lista restrita autorizada.
