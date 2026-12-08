@@ -31,6 +31,11 @@ type ServicoAlertas interface {
 // OpcoesServidor define parâmetros opcionais e injeção de dependências de observabilidade.
 type OpcoesServidor struct {
 	ChaveServico                  string
+	AceitarChaveEstatica          *bool
+	JWTSegredo                    string
+	JWTIssuer                     string
+	RateLimitMax                  int
+	RateLimitJanela               time.Duration
 	Metricas                      *observabilidade.Metricas
 	MetricasAtivas                bool
 	MetricasAcessoLocalIrrestrito bool
@@ -41,6 +46,10 @@ type OpcoesServidor struct {
 type Servidor struct {
 	servico                       ServicoAlertas
 	chaveServico                  string
+	aceitarChaveEstatica          bool
+	jwtSegredo                    []byte
+	jwtIssuer                     string
+	limitadorEntrada              *LimitadorEntradaHTTP
 	metricas                      *observabilidade.Metricas
 	metricasAtivas                bool
 	metricasAcessoLocalIrrestrito bool
@@ -66,9 +75,17 @@ func NovoServidorComOpcoes(servico ServicoAlertas, opts OpcoesServidor) *Servido
 	if opts.MetricasAtivas && m == nil {
 		m = observabilidade.NovaMetricas()
 	}
+	aceitarEstatica := true
+	if opts.AceitarChaveEstatica != nil {
+		aceitarEstatica = *opts.AceitarChaveEstatica
+	}
 	return &Servidor{
 		servico:                       servico,
 		chaveServico:                  strings.TrimSpace(opts.ChaveServico),
+		aceitarChaveEstatica:          aceitarEstatica,
+		jwtSegredo:                    []byte(strings.TrimSpace(opts.JWTSegredo)),
+		jwtIssuer:                     strings.TrimSpace(opts.JWTIssuer),
+		limitadorEntrada:              NovoLimitadorEntradaHTTP(opts.RateLimitMax, opts.RateLimitJanela),
 		metricas:                      m,
 		metricasAtivas:                opts.MetricasAtivas,
 		metricasAcessoLocalIrrestrito: opts.MetricasAcessoLocalIrrestrito,
@@ -83,9 +100,9 @@ func (s *Servidor) Rotas() http.Handler {
 	mux.HandleFunc("GET /healthz", s.saude)
 	mux.HandleFunc("GET /status", s.statusDetalhado)
 	mux.HandleFunc("GET /metrics", s.metricasHandler)
-	mux.HandleFunc("POST /alertas", s.autenticar(s.criarAlerta))
-	mux.HandleFunc("GET /alertas", s.autenticar(s.listarAlertas))
-	mux.HandleFunc("GET /alertas/{id}", s.autenticar(s.buscarAlerta))
+	mux.HandleFunc("POST /alertas", s.limitadorEntrada.Middleware(s.autenticarComEscopo("alertas:escrita", s.criarAlerta)))
+	mux.HandleFunc("GET /alertas", s.autenticarComEscopo("alertas:leitura", s.listarAlertas))
+	mux.HandleFunc("GET /alertas/{id}", s.autenticarComEscopo("alertas:leitura", s.buscarAlerta))
 	mux.HandleFunc("GET /instituicoes", s.listarInstituicoes)
 	return LoggingMiddleware(corsMiddleware(mux), s.metricas)
 }

@@ -16,6 +16,8 @@ const (
 	CodigoDadosInvalidos    = "DADOS_INVALIDOS"
 	CodigoValidacao         = "VALIDACAO"
 	CodigoNaoAutorizado     = "NAO_AUTORIZADO"
+	CodigoProibido          = "ACESSO_NEGADO"
+	CodigoLimiteExcedido    = "LIMITE_EXCEDIDO"
 	CodigoConflito          = "CONFLITO"
 	CodigoNaoEncontrado     = "NAO_ENCONTRADO"
 	CodigoBancoIndisponivel = "BANCO_INDISPONIVEL"

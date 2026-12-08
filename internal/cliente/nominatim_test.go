@@ -11,6 +11,7 @@ import (
 
 	"github.com/plataforma-mulher/botao-panico/internal/alerta"
 	"github.com/plataforma-mulher/botao-panico/internal/cliente"
+	"github.com/plataforma-mulher/botao-panico/internal/observabilidade"
 	"github.com/plataforma-mulher/botao-panico/internal/resiliencia"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -290,4 +291,55 @@ func TestNominatim_CircuitBreaker_Concorrencia(t *testing.T) {
 
 	wg.Wait()
 	assert.Equal(t, resiliencia.EstadoAberto, cli.CircuitBreaker().Estado())
+}
+
+func TestNominatim_RetrySeletivoEPropagacaoTraceparent(t *testing.T) {
+	var tentativas atomic.Int32
+	tpEsperado := "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+
+	srv := servidorFalso(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, tpEsperado, r.Header.Get("traceparent"))
+		assert.Equal(t, "corr-retry-1", r.Header.Get("X-Correlation-ID"))
+		if tentativas.Add(1) < 2 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"display_name":"Rua das Flores, Araranguá"}`))
+	})
+
+	cli := cliente.NovoNominatimComOpcoes(cliente.OpcoesNominatim{
+		URLBase:             srv.URL,
+		Agente:              "teste-retry",
+		Timeout:             time.Second,
+		MaxFalhasCB:         3,
+		TimeoutRecuperacao:  time.Second,
+		MaxTentativasRetry:  3,
+		BackoffInicialRetry: 10 * time.Millisecond,
+	})
+
+	ctx := observabilidade.InjetarCorrelationID(context.Background(), "corr-retry-1")
+	ctx = observabilidade.InjetarTraceparent(ctx, tpEsperado)
+
+	end, err := cli.EnderecoAproximado(ctx, araranguaCentro)
+	require.NoError(t, err)
+	assert.Equal(t, "Rua das Flores, Araranguá", end)
+	assert.Equal(t, int32(2), tentativas.Load())
+
+	// HTTP 400 (erro de negócio/parâmetros) NÃO deve sofrer retry
+	var tentativas400 atomic.Int32
+	srv400 := servidorFalso(t, func(w http.ResponseWriter, _ *http.Request) {
+		tentativas400.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+	})
+	cli400 := cliente.NovoNominatimComOpcoes(cliente.OpcoesNominatim{
+		URLBase:             srv400.URL,
+		Agente:              "teste-retry-400",
+		Timeout:             time.Second,
+		MaxTentativasRetry:  3,
+		BackoffInicialRetry: 10 * time.Millisecond,
+	})
+	_, err400 := cli400.EnderecoAproximado(ctx, araranguaCentro)
+	require.ErrorIs(t, err400, cliente.ErrRequisicaoRejeitada)
+	assert.Equal(t, int32(1), tentativas400.Load())
 }
