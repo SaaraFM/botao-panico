@@ -14,6 +14,8 @@ import (
 
 	"github.com/plataforma-mulher/botao-panico/internal/alerta"
 	amqp "github.com/rabbitmq/amqp091-go"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
 )
 
 // Erros comuns de mensageria.
@@ -254,6 +256,8 @@ func (g *GerenciadorRabbitMQ) Publicar(ctx context.Context, routingKey string, e
 		return fmt.Errorf("serializar envelope rabbitmq: %w", err)
 	}
 
+	headers := amqp.Table{"correlation_id": env.CorrelationID}
+	otel.GetTextMapPropagator().Inject(ctx, amqpTextMapCarrier(headers))
 	err = g.canalPub.PublishWithContext(
 		ctx,
 		g.opts.ExchangeEventos,
@@ -266,9 +270,7 @@ func (g *GerenciadorRabbitMQ) Publicar(ctx context.Context, routingKey string, e
 			DeliveryMode:    amqp.Persistent, // Mensagem gravada em disco no broker
 			MessageId:       env.IDEvento,
 			CorrelationId:   env.CorrelationID,
-			Headers: amqp.Table{
-				"correlation_id": env.CorrelationID,
-			},
+			Headers:         headers,
 			Timestamp:       env.EmitidoEm,
 			Type:            env.Evento,
 			Body:            corpo,
@@ -299,6 +301,31 @@ func (g *GerenciadorRabbitMQ) Publicar(ctx context.Context, routingKey string, e
 		)
 		return nil
 	}
+}
+
+type amqpTextMapCarrier amqp.Table
+
+func (c amqpTextMapCarrier) Get(key string) string {
+	if value, ok := c[key]; ok {
+		if text, ok := value.(string); ok {
+			return text
+		}
+	}
+	return ""
+}
+
+func (c amqpTextMapCarrier) Set(key, value string) { c[key] = value }
+
+func (c amqpTextMapCarrier) Keys() []string {
+	keys := make([]string, 0, len(c))
+	for key := range c {
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+func extrairContextoAMQP(ctx context.Context, headers amqp.Table) context.Context {
+	return otel.GetTextMapPropagator().Extract(ctx, propagation.TextMapCarrier(amqpTextMapCarrier(headers)))
 }
 
 // Fechar encerra o canal de publicação e a conexão com o RabbitMQ.

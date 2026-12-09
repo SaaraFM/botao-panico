@@ -69,9 +69,10 @@ type Config struct {
 	ServiceAddr string // SERVICE_ADDR (ex.: http://localhost:8081)
 
 	// Configurações opcionais de autenticação JWT (Semana 15 CIT7219)
-	AceitarChaveEstatica bool   // ACEITAR_CHAVE_ESTATICA (padrão: true para compatibilidade S2S)
-	JWTSegredo           string // JWT_SECRET (vazio desativa validação JWT, mantendo S2S)
-	JWTIssuer            string // JWT_ISSUER (emissor esperado opcional)
+	AceitarChaveEstatica bool     // ACEITAR_CHAVE_ESTATICA (padrão: false; habilite apenas por compatibilidade S2S)
+	JWTSegredo           string   // JWT_SECRET (vazio desativa validação JWT, mantendo S2S)
+	JWTIssuer            string   // JWT_ISSUER (emissor esperado)
+	JWTSubjects          []string // JWT_SUBJECTS (sujeitos autorizados)
 }
 
 // Valores padrão para desenvolvimento local.
@@ -164,9 +165,14 @@ func CarregarDe(buscar func(string) (string, bool)) (Config, error) {
 		ServiceAddr: strings.TrimRight(ler("SERVICE_ADDR", ""), "/"),
 
 		// Autenticação JWT (opcional / retrocompatível com S2S)
-		AceitarChaveEstatica: lerBool(ler("ACEITAR_CHAVE_ESTATICA", "true")),
+		AceitarChaveEstatica: lerBool(ler("ACEITAR_CHAVE_ESTATICA", "false")),
 		JWTSegredo:           ler("JWT_SECRET", ""),
 		JWTIssuer:            ler("JWT_ISSUER", ""),
+	}
+	for _, subject := range strings.Split(ler("JWT_SUBJECTS", ""), ",") {
+		if subject = strings.TrimSpace(subject); subject != "" {
+			cfg.JWTSubjects = append(cfg.JWTSubjects, subject)
+		}
 	}
 
 	rawDests := ler("EMAIL_DESTINATARIOS_AUTORIZADOS", EmailAutorizadoDemo)
@@ -293,6 +299,12 @@ func CarregarDe(buscar func(string) (string, bool)) (Config, error) {
 	}
 	if cfg.JWTSegredo != "" && len(cfg.JWTSegredo) < MinimoCaracteresChave {
 		errs = append(errs, fmt.Errorf("JWT_SECRET insegura: requer no mínimo %d caracteres (possui %d)", MinimoCaracteresChave, len(cfg.JWTSegredo)))
+	}
+	if cfg.JWTSegredo != "" && cfg.JWTIssuer == "" {
+		errs = append(errs, errors.New("JWT_SECRET exige JWT_ISSUER configurado"))
+	}
+	if cfg.JWTSegredo != "" && len(cfg.JWTSubjects) == 0 {
+		errs = append(errs, errors.New("JWT_SECRET exige ao menos um sujeito autorizado em JWT_SUBJECTS"))
 	}
 
 	// Validação das credenciais do Modo B de e-mail se ativado

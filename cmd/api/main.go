@@ -62,6 +62,19 @@ func executarComContexto(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	tracingProvider, err := observabilidade.IniciarTracing(ctx, "botao-panico", os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"))
+	if err != nil {
+		return fmt.Errorf("iniciar tracing OpenTelemetry: %w", err)
+	}
+	if tracingProvider != nil {
+		defer func() {
+			ctxFlush, cancelarFlush := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancelarFlush()
+			if err := tracingProvider.Shutdown(ctxFlush); err != nil {
+				slog.Warn("falha ao exportar spans no encerramento", "erro_tipo", fmt.Sprintf("%T", err))
+			}
+		}()
+	}
 
 	slog.Info("iniciando microserviço do botão de pânico",
 		"porta_rest", cfg.Porta,
@@ -128,7 +141,7 @@ func executarComContexto(ctx context.Context) error {
 			Metricas:                 metricas,
 		})
 		slog.Info("e-mail demonstrativo real ATIVADO (restrito)",
-			"destinatarios_autorizados", cfg.EmailDestinatariosAutorizados,
+			"destinatarios_autorizados_count", len(cfg.EmailDestinatariosAutorizados),
 			"smtp_host", cfg.SMTPHost,
 			"exigir_tls", cfg.SMTPExigirTLS,
 			"max_envios_hora", cfg.EmailDemoMaxPorHora,
@@ -136,68 +149,28 @@ func executarComContexto(ctx context.Context) error {
 	}
 
 	// 6. Mensageria RabbitMQ AMQP 0-9-1 (Semana 13 CIT7219)
-	var gerRabbitMQ *fila.GerenciadorRabbitMQ
-	var relayOutbox *fila.OutboxRelay
-	var consNotificacoes *fila.ConsumidorNotificacoes
-	var consAuditoria *fila.ConsumidorAuditoria
+	var runtimeRabbitMQ *fila.RuntimeRabbitMQ
 
 	if cfg.FilasAtivas {
-		var errRabbit error
-		gerRabbitMQ, errRabbit = fila.ConectarComRetentativas(ctx, fila.OpcoesRabbitMQ{
-			URL:                    cfg.AMQPURL,
-			ExchangeEventos:        cfg.ExchangeEventos,
-			ExchangeDLX:            cfg.ExchangeDLX,
-			FilaNotificacoes:       cfg.FilaNotificacoes,
+		runtimeRabbitMQ = fila.NovoRuntimeRabbitMQ(fila.OpcoesRuntimeRabbitMQ{
+			RabbitMQ: fila.OpcoesRabbitMQ{
+				URL:                    cfg.AMQPURL,
+				ExchangeEventos:        cfg.ExchangeEventos,
+				ExchangeDLX:            cfg.ExchangeDLX,
+				FilaNotificacoes:       cfg.FilaNotificacoes,
+				RoutingKeyNotificacoes: cfg.RoutingKeyNotificacoes,
+				FilaAuditoria:          cfg.FilaAuditoria,
+				RoutingKeyAuditoria:    cfg.RoutingKeyAuditoria,
+				FilaDLQ:                cfg.FilaDLQ,
+			},
+			Servico: servico, Repositorio: repo, EmailDemo: emailDemo, Metricas: metricas,
+			FilaNotificacoes: cfg.FilaNotificacoes, FilaAuditoria: cfg.FilaAuditoria,
 			RoutingKeyNotificacoes: cfg.RoutingKeyNotificacoes,
-			FilaAuditoria:          cfg.FilaAuditoria,
-			RoutingKeyAuditoria:    cfg.RoutingKeyAuditoria,
-			FilaDLQ:                cfg.FilaDLQ,
-		}, 10, 2*time.Second)
-		if errRabbit != nil {
-			return fmt.Errorf("inicializar infraestrutura rabbitmq: %w", errRabbit)
+		})
+		if err := runtimeRabbitMQ.Iniciar(ctx, 10, 2*time.Second); err != nil {
+			return fmt.Errorf("inicializar infraestrutura rabbitmq: %w", err)
 		}
-
-		relayOutbox = fila.NovoOutboxRelay(repo, gerRabbitMQ, cfg.RoutingKeyNotificacoes, 200*time.Millisecond)
-		if metricas != nil {
-			relayOutbox.ConectarMetricas(metricas)
-		}
-		relayOutbox.Iniciar()
-
-		// Consumidor A: Notificações
-		consNotificacoes, err = fila.NovoConsumidorNotificacoes(
-			gerRabbitMQ.Conexao(),
-			servico,
-			repo,
-			fila.OpcoesConsumidorNotificacoes{
-				Fila:      cfg.FilaNotificacoes,
-				EmailDemo: emailDemo,
-				Metricas:  metricas,
-			},
-		)
-		if err != nil {
-			return fmt.Errorf("inicializar consumidor de notificações: %w", err)
-		}
-		if err := consNotificacoes.Iniciar(); err != nil {
-			return fmt.Errorf("iniciar consumo de notificações: %w", err)
-		}
-
-		// Consumidor B: Auditoria Independente (binding #)
-		consAuditoria, err = fila.NovoConsumidorAuditoria(
-			gerRabbitMQ.Conexao(),
-			servico,
-			fila.OpcoesConsumidorAuditoria{
-				Fila:     cfg.FilaAuditoria,
-				Metricas: metricas,
-			},
-		)
-		if err != nil {
-			return fmt.Errorf("inicializar consumidor de auditoria: %w", err)
-		}
-		if err := consAuditoria.Iniciar(); err != nil {
-			return fmt.Errorf("iniciar consumo de auditoria: %w", err)
-		}
-
-		servico.AtivarModoAssincrono(relayOutbox.NotificarNovoAlerta)
+		defer runtimeRabbitMQ.Parar()
 		slog.Info("processamento assíncrono RabbitMQ ativo (Pub/Sub com dois consumidores independentes)",
 			"exchange", cfg.ExchangeEventos,
 			"fila_notificacoes", cfg.FilaNotificacoes,
@@ -214,9 +187,9 @@ func executarComContexto(ctx context.Context) error {
 		} else {
 			comps["sqlite"] = map[string]any{"status": "ok"}
 		}
-		if cfg.FilasAtivas && gerRabbitMQ != nil {
-			if gerRabbitMQ.Conexao() == nil || gerRabbitMQ.Conexao().IsClosed() {
-				comps["rabbitmq"] = map[string]any{"status": "erro", "detalhe": "conexão amqp fechada"}
+		if cfg.FilasAtivas && runtimeRabbitMQ != nil {
+			if !runtimeRabbitMQ.Saudavel() {
+				comps["rabbitmq"] = map[string]any{"status": "erro", "detalhe": "reconectando ao rabbitmq"}
 			} else {
 				comps["rabbitmq"] = map[string]any{"status": "ok"}
 			}
@@ -231,6 +204,7 @@ func executarComContexto(ctx context.Context) error {
 			AceitarChaveEstatica:          &aceitarEstatica,
 			JWTSegredo:                    cfg.JWTSegredo,
 			JWTIssuer:                     cfg.JWTIssuer,
+			JWTSubjects:                   cfg.JWTSubjects,
 			RateLimitMax:                  cfg.HTTPRateLimitMax,
 			RateLimitJanela:               cfg.HTTPRateLimitJanela,
 			Metricas:                      metricas,
@@ -245,16 +219,19 @@ func executarComContexto(ctx context.Context) error {
 
 	// 8. Camada gRPC com Protocol Buffers e observabilidade via interceptor.
 	var unaryInterceptors []grpc.UnaryServerInterceptor
-	unaryInterceptors = append(unaryInterceptors, grpcapi.LoggingUnary(metricas))
+	unaryInterceptors = append(unaryInterceptors, grpcapi.TracingUnary(), grpcapi.LoggingUnary(metricas))
 	if cfg.AutenticacaoAtiva() {
 		unaryInterceptors = append(unaryInterceptors, grpcapi.AutenticarUnary(cfg.ChaveServico))
 	}
 
 	var grpcOpts []grpc.ServerOption
 	grpcOpts = append(grpcOpts, grpc.ChainUnaryInterceptor(unaryInterceptors...))
+	var streamInterceptors []grpc.StreamServerInterceptor
+	streamInterceptors = append(streamInterceptors, grpcapi.TracingStream())
 	if cfg.AutenticacaoAtiva() {
-		grpcOpts = append(grpcOpts, grpc.StreamInterceptor(grpcapi.AutenticarStream(cfg.ChaveServico)))
+		streamInterceptors = append(streamInterceptors, grpcapi.AutenticarStream(cfg.ChaveServico))
 	}
+	grpcOpts = append(grpcOpts, grpc.ChainStreamInterceptor(streamInterceptors...))
 
 	servidorGRPC := grpc.NewServer(grpcOpts...)
 	servicoGRPC := grpcapi.NovoServidor(servico, cfg.ChaveServico)
@@ -338,18 +315,9 @@ func executarComContexto(ctx context.Context) error {
 		// Encerramento gracioso HTTP
 		errHTTP := servidorHTTP.Shutdown(ctxDesligar)
 
-		// Encerramento Outbox Relay e Consumidores
-		if relayOutbox != nil {
-			relayOutbox.Parar()
-		}
-		if consNotificacoes != nil {
-			consNotificacoes.Parar(cfg.TimeoutWorker)
-		}
-		if consAuditoria != nil {
-			consAuditoria.Parar(cfg.TimeoutWorker)
-		}
-		if gerRabbitMQ != nil {
-			_ = gerRabbitMQ.Fechar()
+		// Encerramento da supervisão, outbox e consumidores RabbitMQ.
+		if runtimeRabbitMQ != nil {
+			runtimeRabbitMQ.Parar()
 		}
 
 		slog.Info("microserviço encerrado graciosamente")

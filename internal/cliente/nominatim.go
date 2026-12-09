@@ -17,6 +17,10 @@ import (
 	"github.com/plataforma-mulher/botao-panico/internal/alerta"
 	"github.com/plataforma-mulher/botao-panico/internal/observabilidade"
 	"github.com/plataforma-mulher/botao-panico/internal/resiliencia"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Erros da API externa, para o chamador decidir o que fazer com errors.Is.
@@ -208,6 +212,17 @@ func (n *Nominatim) EnderecoAproximado(ctx context.Context, local alerta.Localiz
 }
 
 func (n *Nominatim) executarRequisicaoHTTP(ctx context.Context, local alerta.Localizacao) (string, error) {
+	alvo, _ := url.Parse(n.urlBase)
+	ctx, span := otel.Tracer("botao-panico/nominatim").Start(ctx, "GET /reverse",
+		trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(
+			attribute.String("http.request.method", http.MethodGet),
+			attribute.String("url.path", "/reverse"),
+			attribute.String("server.address", alvo.Hostname()),
+		),
+	)
+	defer span.End()
+
 	params := url.Values{}
 	params.Set("format", "jsonv2")
 	params.Set("lat", strconv.FormatFloat(local.Latitude, 'f', 6, 64))
@@ -225,19 +240,25 @@ func (n *Nominatim) executarRequisicaoHTTP(ctx context.Context, local alerta.Loc
 
 	resp, err := n.clienteHT.Do(req)
 	if err != nil {
+		span.SetStatus(codes.Error, "external request failed")
 		return "", classificarFalhaRede(err)
 	}
 	defer resp.Body.Close()
+	span.SetAttributes(attribute.Int("http.response.status_code", resp.StatusCode))
 
 	// Verifica o status ANTES de interpretar o corpo.
 	switch {
 	case resp.StatusCode >= 500:
+		span.SetStatus(codes.Error, "external service unavailable")
 		return "", fmt.Errorf("%w: status %d", ErrServicoIndisponivel, resp.StatusCode)
 	case resp.StatusCode == http.StatusTooManyRequests:
+		span.SetStatus(codes.Error, "external service rate limited")
 		return "", fmt.Errorf("%w: limite de requisições (429)", ErrServicoIndisponivel)
 	case resp.StatusCode >= 400:
+		span.SetStatus(codes.Error, "external request rejected")
 		return "", fmt.Errorf("%w: status %d", ErrRequisicaoRejeitada, resp.StatusCode)
 	case resp.StatusCode != http.StatusOK:
+		span.SetStatus(codes.Error, "unexpected external response")
 		return "", fmt.Errorf("%w: status %d", ErrRespostaInvalida, resp.StatusCode)
 	}
 
@@ -249,7 +270,7 @@ func (n *Nominatim) executarRequisicaoHTTP(ctx context.Context, local alerta.Loc
 		return "", fmt.Errorf("%w: JSON inválido: %v", ErrRespostaInvalida, err)
 	}
 	if corpo.Erro != "" {
-		return "", fmt.Errorf("%w: %s", ErrRespostaInvalida, corpo.Erro)
+		return "", ErrRespostaInvalida
 	}
 	endereco := strings.TrimSpace(corpo.NomeExibicao)
 	if endereco == "" {
@@ -261,9 +282,9 @@ func (n *Nominatim) executarRequisicaoHTTP(ctx context.Context, local alerta.Loc
 // classificarFalhaRede separa timeout de indisponibilidade (conexão recusada, DNS...).
 func classificarFalhaRede(err error) error {
 	if errors.Is(err, context.DeadlineExceeded) || isTimeout(err) {
-		return fmt.Errorf("%w: %v", ErrTimeout, err)
+		return ErrTimeout
 	}
-	return fmt.Errorf("%w: %v", ErrServicoIndisponivel, err)
+	return ErrServicoIndisponivel
 }
 
 func isTimeout(err error) bool {

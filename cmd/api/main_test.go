@@ -52,6 +52,7 @@ func TestExecutarComContexto_InicializacaoEDesligamentoGracioso(t *testing.T) {
 	t.Setenv("EXTERNAL_API_URL", "")
 	t.Setenv("EXIGIR_AUTENTICACAO", "true")
 	t.Setenv("PANIC_SERVICE_KEY", chave)
+	t.Setenv("ACEITAR_CHAVE_ESTATICA", "true")
 
 	ctx, cancelar := context.WithCancel(context.Background())
 	defer cancelar()
@@ -134,6 +135,7 @@ func TestExecutarComContexto_RegistroOpcionalNoDiscoveryEGateway(t *testing.T) {
 	t.Setenv("EXTERNAL_API_URL", "")
 	t.Setenv("EXIGIR_AUTENTICACAO", "true")
 	t.Setenv("PANIC_SERVICE_KEY", chave)
+	t.Setenv("ACEITAR_CHAVE_ESTATICA", "true")
 	t.Setenv("REGISTRY_URL", regSrv.URL)
 	t.Setenv("SERVICE_ADDR", selfAddr)
 

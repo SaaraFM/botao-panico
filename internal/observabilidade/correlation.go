@@ -7,6 +7,9 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
 )
 
 type chaveContexto string
@@ -88,11 +91,28 @@ func InjetarTraceparent(ctx context.Context, tp string) context.Context {
 // ObterTraceparent extrai o traceparent W3C do context.Context ou gera um novo caso ausente.
 func ObterTraceparent(ctx context.Context) string {
 	if ctx != nil {
+		var carrier propagation.MapCarrier = propagation.MapCarrier{}
+		otel.GetTextMapPropagator().Inject(ctx, carrier)
+		if tp := carrier.Get("traceparent"); tp != "" {
+			return tp
+		}
+	}
+	if ctx != nil {
 		if val, ok := ctx.Value(chaveTraceparent).(string); ok && val != "" {
 			return val
 		}
 	}
 	return GerarTraceparent()
+}
+
+// ObterTraceState serializa o tracestate W3C para persistência na outbox.
+func ObterTraceState(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	var carrier propagation.MapCarrier = propagation.MapCarrier{}
+	otel.GetTextMapPropagator().Inject(ctx, carrier)
+	return carrier.Get("tracestate")
 }
 
 // InjetarHeadersRastreamento propaga X-Correlation-ID e traceparent nas chamadas HTTP de saída.
@@ -101,10 +121,11 @@ func InjetarHeadersRastreamento(ctx context.Context, h http.Header) {
 		return
 	}
 	if ctx != nil {
+		otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(h))
 		if corrID, ok := ctx.Value(chaveCorrelationID).(string); ok && corrID != "" {
 			h.Set("X-Correlation-ID", corrID)
 		}
-		if tp, ok := ctx.Value(chaveTraceparent).(string); ok && tp != "" {
+		if tp, ok := ctx.Value(chaveTraceparent).(string); ok && tp != "" && h.Get("traceparent") == "" {
 			h.Set("traceparent", tp)
 		}
 	}

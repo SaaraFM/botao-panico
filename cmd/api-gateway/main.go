@@ -13,6 +13,7 @@ import (
 
 	"github.com/plataforma-mulher/botao-panico/internal/discovery"
 	"github.com/plataforma-mulher/botao-panico/internal/gateway"
+	"github.com/plataforma-mulher/botao-panico/internal/observabilidade"
 )
 
 func main() {
@@ -54,6 +55,11 @@ func main() {
 
 	ctx, parar := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer parar()
+	tracingProvider, err := observabilidade.IniciarTracing(ctx, "botao-panico-gateway", os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"))
+	if err != nil {
+		slog.Error("falha ao iniciar tracing OpenTelemetry", "erro_tipo", "configuração inválida")
+		os.Exit(1)
+	}
 
 	srv := &http.Server{
 		Addr:              ":" + porta,
@@ -73,5 +79,10 @@ func main() {
 	ctxDesligar, cancelar := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelar()
 	_ = srv.Shutdown(ctxDesligar)
+	if tracingProvider != nil {
+		if err := tracingProvider.Shutdown(ctxDesligar); err != nil {
+			slog.Warn("falha ao exportar spans do gateway", "erro_tipo", "exportação indisponível")
+		}
+	}
 	slog.Info("api-gateway encerrado graciosamente")
 }

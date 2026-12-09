@@ -250,6 +250,7 @@ func TestCarregar_JWTOpcionalERetrocompativel(t *testing.T) {
 		"EXIGIR_AUTENTICACAO": "true",
 		"JWT_SECRET":          "segredo-jwt-seguro-minimo-16-chars",
 		"JWT_ISSUER":          "plataforma-mulher",
+		"JWT_SUBJECTS":        "edge-panic-alert,servico-auditoria",
 	}))
 	require.NoError(t, err)
 	assert.True(t, cfgJWT.AutenticacaoAtiva())
@@ -262,4 +263,21 @@ func TestCarregar_JWTOpcionalERetrocompativel(t *testing.T) {
 	}))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "JWT_SECRET")
+}
+
+func TestCarregar_JWTExigeIssuerESujeitosAutorizados(t *testing.T) {
+	base := map[string]string{
+		"EXIGIR_AUTENTICACAO": "true",
+		"JWT_SECRET":          "segredo-jwt-seguro-minimo-16-chars",
+	}
+
+	_, err := config.CarregarDe(fonte(base))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "JWT_ISSUER")
+	assert.Contains(t, err.Error(), "JWT_SUBJECTS")
+
+	base["JWT_ISSUER"] = "plataforma-mulher"
+	_, err = config.CarregarDe(fonte(base))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "JWT_SUBJECTS")
 }

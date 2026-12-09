@@ -140,16 +140,16 @@ Accept: application/json
 ### 8. PERSISTÊNCIA — Consultar antes do reinício (HTTP 200)
 # Primeiro execute o POST 2 (criarAlerta). A referência usa o ID retornado.
 # Copie esse ID caso precise usar a alternativa manual após reiniciar o VS Code.
-GET {{baseUrl}}/alertas/{{criarAlerta.response.body.$.id}}
+GET {{baseUrl}}/alertas/id-inexistente-demonstracao 
 Accept: application/json
 
 # Alternativa manual: preencha @idAlertaPersistencia e use esta URL no lugar da acima.
-# GET {{baseUrl}}/alertas/{{idAlertaPersistencia}}
+# GET {{baseUrl}}/alertas/{{idAlertaPersistencia}} 
 # Accept: application/json
 
 # ALTERNATIVA INCORRETA — ID inexistente (HTTP 404):
-# GET {{baseUrl}}/alertas/id-inexistente-demonstracao
-# Accept: application/json
+# GET {{baseUrl}}/alertas/id-inexistente-demonstracao 
+# Accept: application/json 
 
 
 # ==========================================================
@@ -170,7 +170,7 @@ GET {{baseUrl}}/alertas/{{criarAlerta.response.body.$.id}}
 Accept: application/json
 
 # Alternativa manual: preencha @idAlertaPersistencia e use esta URL no lugar da acima.
-# GET {{baseUrl}}/alertas/{{idAlertaPersistencia}}
+# GET {{baseUrl}}/alertas/{{idAlertaPersistencia}} alerta-df60648cfed0e96f
 # Accept: application/json
 
 

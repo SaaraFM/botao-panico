@@ -205,6 +205,8 @@ func (s *Servico) Acionar(ctx context.Context, pedido PedidoAlerta) (Alerta, err
 
 		envelope := Envelope{
 			CorrelationID: corrID,
+			Traceparent:   observabilidade.ObterTraceparent(ctx),
+			TraceState:    observabilidade.ObterTraceState(ctx),
 			Evento:        "alerta.criado",
 			Versao:        1,
 			IDEvento:      "evt-" + eventoID,

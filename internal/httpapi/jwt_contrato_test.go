@@ -24,7 +24,7 @@ func novoServidorComJWTES2S(t *testing.T, chaveServico, jwtSegredo, jwtIssuer st
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = repo.Fechar() })
 
-	aceitarEstatica := true
+	aceitarEstatica := false
 	if len(aceitarChaveEstatica) > 0 {
 		aceitarEstatica = aceitarChaveEstatica[0]
 	}
@@ -35,6 +35,7 @@ func novoServidorComJWTES2S(t *testing.T, chaveServico, jwtSegredo, jwtIssuer st
 		AceitarChaveEstatica:          &aceitarEstatica,
 		JWTSegredo:                    jwtSegredo,
 		JWTIssuer:                     jwtIssuer,
+		JWTSubjects:                   []string{"servico-auditoria", "edge-panic-alert"},
 		MetricasAtivas:                true,
 		MetricasAcessoLocalIrrestrito: true,
 	}).Rotas()
@@ -119,11 +120,33 @@ func TestAPI_JWTComEscopos401e403(t *testing.T) {
 		"X-Idempotency-Key": "jwt-issuer-errado-01",
 	})
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+
+	tokSujeitoNaoAutorizado, err := autenticacao.Assinar(autenticacao.Claims{
+		Scope: "alertas:escrita",
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    issuer,
+			Subject:   "sujeito-desconhecido",
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Minute)),
+		},
+	}, []byte(segredo))
+	require.NoError(t, err)
+	rec = requisitar(h, http.MethodPost, "/alertas", pedidoValido, map[string]string{
+		"Authorization":     "Bearer " + tokSujeitoNaoAutorizado,
+		"X-Idempotency-Key": "jwt-sujeito-nao-autorizado-01",
+	})
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 }
 
 func TestAPI_ModoEstritoSomenteJWTRejeitaChaveEstatica(t *testing.T) {
 	segredo := "segredo-jwt-estrito-teste-123456"
 	h := novoServidorComJWTES2S(t, chaveServicoTeste, segredo, "auth-plataforma", false)
+
+	// Desabilitar a chave estática não pode desabilitar a autenticação inteira.
+	hSemJWT := novoServidorComJWTES2S(t, chaveServicoTeste, "", "", false)
+	recSemCredencial := requisitar(hSemJWT, http.MethodPost, "/alertas", pedidoValido, map[string]string{
+		"X-Idempotency-Key": "estrito-sem-jwt-sem-credencial-01",
+	})
+	assert.Equal(t, http.StatusUnauthorized, recSemCredencial.Code)
 
 	// Com ACEITAR_CHAVE_ESTATICA=false, X-Service-Token estático é rejeitado com 401
 	rec := requisitar(h, http.MethodPost, "/alertas", pedidoValido, map[string]string{
@@ -150,11 +173,21 @@ func TestAPI_ModoEstritoSomenteJWTRejeitaChaveEstatica(t *testing.T) {
 	assert.Equal(t, http.StatusCreated, recJWT.Code)
 }
 
-// TestAPI_ContratoPlataformaDaMulherPreservadoComJWTAtivo reproduz exatamente a chamada HTTP
-// feita pela Edge Function supabase/functions/panic-alert/index.ts da Plataforma da Mulher,
-// garantindo que mesmo com JWT_SECRET ativo no backend Go, o fluxo S2S continua 100% compatível.
+// TestAPI_ContratoPlataformaDaMulherPreservadoComJWTAtivo reproduz o contrato HTTP da Edge Function
+// com autenticação JWT estrita, identidade permitida e escopo de escrita.
 func TestAPI_ContratoPlataformaDaMulherPreservadoComJWTAtivo(t *testing.T) {
-	h := novoServidorComJWTES2S(t, chaveServicoTeste, "segredo-jwt-ativo-simultaneo-1234", "plataforma-mulher")
+	segredo := "segredo-jwt-ativo-simultaneo-1234"
+	issuer := "plataforma-mulher"
+	h := novoServidorComJWTES2S(t, chaveServicoTeste, segredo, issuer, false)
+	tokenServico, err := autenticacao.Assinar(autenticacao.Claims{
+		Scope: "alertas:escrita",
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    issuer,
+			Subject:   "edge-panic-alert",
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Minute)),
+		},
+	}, []byte(segredo))
+	require.NoError(t, err)
 
 	chaveIdemp := "550e8400-e29b-41d4-a716-446655440099"
 	payloadPlataforma := `{
@@ -167,7 +200,7 @@ func TestAPI_ContratoPlataformaDaMulherPreservadoComJWTAtivo(t *testing.T) {
 	}`
 
 	headersPlataforma := map[string]string{
-		"X-Service-Token":   chaveServicoTeste,
+		"Authorization":     "Bearer " + tokenServico,
 		"X-Idempotency-Key": chaveIdemp,
 	}
 
@@ -203,7 +236,7 @@ func TestAPI_ContratoPlataformaDaMulherPreservadoComJWTAtivo(t *testing.T) {
 	rec3 := requisitar(h, http.MethodPost, "/alertas", payloadAlterado, headersPlataforma)
 	assert.Equal(t, http.StatusConflict, rec3.Code)
 
-	// 4. X-Service-Token incorreto: 401 Unauthorized
+	// 4. Chave estática legada: 401 Unauthorized no modo estrito
 	rec4 := requisitar(h, http.MethodPost, "/alertas", payloadPlataforma, map[string]string{
 		"X-Service-Token":   "chave-incorreta",
 		"X-Idempotency-Key": chaveIdemp,

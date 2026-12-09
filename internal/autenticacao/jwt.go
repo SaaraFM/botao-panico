@@ -82,7 +82,7 @@ func Verificar(tokenStr string, segredo []byte) (Claims, error) {
 		return segredo, nil
 	}
 
-	_, err := jwt.ParseWithClaims(tokenStr, &claims, keyFunc)
+	_, err := jwt.ParseWithClaims(tokenStr, &claims, keyFunc, jwt.WithExpirationRequired())
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrAlgoritmoInvalido):

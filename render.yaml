@@ -12,8 +12,14 @@ services:
         value: "false"
       - key: EXIGIR_AUTENTICACAO
         value: "true"
-      - key: PANIC_SERVICE_KEY
-        generateValue: true
+      - key: ACEITAR_CHAVE_ESTATICA
+        value: "false"
+      - key: JWT_SECRET
+        sync: false
+      - key: JWT_ISSUER
+        value: "plataforma-mulher"
+      - key: JWT_SUBJECTS
+        value: "edge-panic-alert"
       - key: EXTERNAL_API_URL
         value: https://nominatim.openstreetmap.org
       - key: EXTERNAL_API_TIMEOUT

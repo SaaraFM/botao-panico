@@ -108,6 +108,8 @@ func TestNominatim_FalhaDeConexao(t *testing.T) {
 	_, err := cliente.NovoNominatim(url, "teste", time.Second).
 		EnderecoAproximado(context.Background(), araranguaCentro)
 	assert.ErrorIs(t, err, cliente.ErrServicoIndisponivel)
+	assert.NotContains(t, err.Error(), "lat=")
+	assert.NotContains(t, err.Error(), "lon=")
 }
 
 // -------------------------------------------------------------------------

@@ -34,6 +34,7 @@ type OpcoesServidor struct {
 	AceitarChaveEstatica          *bool
 	JWTSegredo                    string
 	JWTIssuer                     string
+	JWTSubjects                   []string
 	RateLimitMax                  int
 	RateLimitJanela               time.Duration
 	Metricas                      *observabilidade.Metricas
@@ -49,6 +50,7 @@ type Servidor struct {
 	aceitarChaveEstatica          bool
 	jwtSegredo                    []byte
 	jwtIssuer                     string
+	jwtSubjects                   map[string]struct{}
 	limitadorEntrada              *LimitadorEntradaHTTP
 	metricas                      *observabilidade.Metricas
 	metricasAtivas                bool
@@ -79,12 +81,19 @@ func NovoServidorComOpcoes(servico ServicoAlertas, opts OpcoesServidor) *Servido
 	if opts.AceitarChaveEstatica != nil {
 		aceitarEstatica = *opts.AceitarChaveEstatica
 	}
+	jwtSubjects := make(map[string]struct{}, len(opts.JWTSubjects))
+	for _, subject := range opts.JWTSubjects {
+		if subject = strings.TrimSpace(subject); subject != "" {
+			jwtSubjects[subject] = struct{}{}
+		}
+	}
 	return &Servidor{
 		servico:                       servico,
 		chaveServico:                  strings.TrimSpace(opts.ChaveServico),
 		aceitarChaveEstatica:          aceitarEstatica,
 		jwtSegredo:                    []byte(strings.TrimSpace(opts.JWTSegredo)),
 		jwtIssuer:                     strings.TrimSpace(opts.JWTIssuer),
+		jwtSubjects:                   jwtSubjects,
 		limitadorEntrada:              NovoLimitadorEntradaHTTP(opts.RateLimitMax, opts.RateLimitJanela),
 		metricas:                      m,
 		metricasAtivas:                opts.MetricasAtivas,

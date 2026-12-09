@@ -8,6 +8,10 @@ import (
 	"time"
 
 	"github.com/plataforma-mulher/botao-panico/internal/observabilidade"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	otelcodes "go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -136,5 +140,71 @@ func LoggingUnary(metricas ...*observabilidade.Metricas) grpc.UnaryServerInterce
 			"sucesso", err == nil,
 		)
 		return resp, err
+	}
+}
+
+type grpcMetadataCarrier metadata.MD
+
+func (c grpcMetadataCarrier) Get(key string) string {
+	values := metadata.MD(c).Get(key)
+	if len(values) == 0 {
+		return ""
+	}
+	return values[0]
+}
+
+func (c grpcMetadataCarrier) Set(key, value string) { metadata.MD(c).Set(key, value) }
+
+func (c grpcMetadataCarrier) Keys() []string {
+	keys := make([]string, 0, len(c))
+	for key := range c {
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+// TracingUnary extrai o contexto W3C dos metadados e cria um span de servidor gRPC.
+func TracingUnary() grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		if md, ok := metadata.FromIncomingContext(ctx); ok {
+			ctx = otel.GetTextMapPropagator().Extract(ctx, grpcMetadataCarrier(md))
+		}
+		ctx, span := otel.Tracer("botao-panico/grpc").Start(ctx, info.FullMethod,
+			trace.WithSpanKind(trace.SpanKindServer),
+			trace.WithAttributes(attribute.String("rpc.system", "grpc"), attribute.String("rpc.method", info.FullMethod)),
+		)
+		defer span.End()
+		resp, err := handler(ctx, req)
+		if err != nil {
+			span.SetStatus(otelcodes.Error, "gRPC request failed")
+		}
+		return resp, err
+	}
+}
+
+type tracingServerStream struct {
+	grpc.ServerStream
+	ctx context.Context
+}
+
+func (s *tracingServerStream) Context() context.Context { return s.ctx }
+
+// TracingStream instrumenta chamadas gRPC de streaming com o mesmo propagador W3C.
+func TracingStream() grpc.StreamServerInterceptor {
+	return func(srv any, stream grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		ctx := stream.Context()
+		if md, ok := metadata.FromIncomingContext(ctx); ok {
+			ctx = otel.GetTextMapPropagator().Extract(ctx, grpcMetadataCarrier(md))
+		}
+		ctx, span := otel.Tracer("botao-panico/grpc").Start(ctx, info.FullMethod,
+			trace.WithSpanKind(trace.SpanKindServer),
+			trace.WithAttributes(attribute.String("rpc.system", "grpc"), attribute.String("rpc.method", info.FullMethod)),
+		)
+		defer span.End()
+		err := handler(srv, &tracingServerStream{ServerStream: stream, ctx: ctx})
+		if err != nil {
+			span.SetStatus(otelcodes.Error, "gRPC stream failed")
+		}
+		return err
 	}
 }

@@ -13,6 +13,10 @@ import (
 	"github.com/plataforma-mulher/botao-panico/internal/alerta"
 	"github.com/plataforma-mulher/botao-panico/internal/observabilidade"
 	amqp "github.com/rabbitmq/amqp091-go"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // ConsumidorAuditoria (Consumidor B) é o consumidor independente inspirado em auditoria-service.
@@ -120,6 +124,17 @@ func (c *ConsumidorAuditoria) loop(entregas <-chan amqp.Delivery) {
 }
 
 func (c *ConsumidorAuditoria) processarUmaEntrega(entrega amqp.Delivery) {
+	ctxPai := extrairContextoAMQP(c.ctx, entrega.Headers)
+	ctxTrace, span := otel.Tracer("botao-panico/consumer").Start(ctxPai, "rabbitmq consume audit",
+		trace.WithSpanKind(trace.SpanKindConsumer),
+		trace.WithAttributes(
+			attribute.String("messaging.system", "rabbitmq"),
+			attribute.String("messaging.destination.name", c.fila),
+			attribute.String("messaging.operation.type", "process"),
+		),
+	)
+	defer span.End()
+
 	// Padrão Publish/Subscribe: O Consumidor B recebe uma cópia independente do mesmo evento
 	// publicado na exchange topic, sem interferir nem competir com o Consumidor A (Notificações).
 	var env alerta.Envelope
@@ -152,9 +167,6 @@ func (c *ConsumidorAuditoria) processarUmaEntrega(entrega amqp.Delivery) {
 		"routing_key", entrega.RoutingKey,
 		"evento", env.Evento,
 		"versao", env.Versao,
-		"id_evento", env.IDEvento,
-		"alerta_id", env.Dados.AlertaID,
-		"usuaria_id", env.Dados.UsuariaID,
 		"emitido_em", env.EmitidoEm.Format(time.RFC3339),
 		"recebido_em", agora.Format(time.RFC3339),
 	)
@@ -162,7 +174,7 @@ func (c *ConsumidorAuditoria) processarUmaEntrega(entrega amqp.Delivery) {
 	// 2. Persistência no SQLite na tabela de auditoria (se serviço disponível)
 	if c.servico != nil {
 		regID := novoIDAuditoria()
-		ctxProc := observabilidade.InjetarCorrelationID(c.ctx, corrID)
+		ctxProc := observabilidade.InjetarCorrelationID(ctxTrace, corrID)
 		_ = c.servico.SalvarAuditoria(ctxProc, alerta.RegistroAuditoria{
 			ID:         regID,
 			Evento:     env.Evento,
@@ -176,7 +188,8 @@ func (c *ConsumidorAuditoria) processarUmaEntrega(entrega amqp.Delivery) {
 
 	// 3. Confirmação independente da mensagem
 	if err := entrega.Ack(false); err != nil {
-		slog.Error("falha ao enviar ACK na auditoria", "id_evento", env.IDEvento, "correlation_id", corrID, "erro", err)
+		span.SetStatus(codes.Error, "message acknowledgement failed")
+		slog.Error("falha ao enviar ACK na auditoria", "correlation_id", corrID, "erro_tipo", fmt.Sprintf("%T", err))
 		return
 	}
 

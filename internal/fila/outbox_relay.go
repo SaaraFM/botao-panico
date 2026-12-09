@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"sync"
@@ -11,6 +12,11 @@ import (
 
 	"github.com/plataforma-mulher/botao-panico/internal/alerta"
 	"github.com/plataforma-mulher/botao-panico/internal/observabilidade"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Publicador define o contrato para publicação de eventos no broker de mensageria.
@@ -148,7 +154,7 @@ func (r *OutboxRelay) processarLote(ctx context.Context) {
 func (r *OutboxRelay) processarUmaTarefa(ctx context.Context, t alerta.TarefaOutbox) {
 	var env alerta.Envelope
 	if err := json.Unmarshal([]byte(t.PayloadJSON), &env); err != nil {
-		slog.Error("payload JSON da tarefa outbox inválido", "tarefa_id", t.ID, "alerta_id", t.AlertaID, "erro", err)
+		slog.Error("payload JSON da tarefa outbox inválido", "tarefa_id", t.ID, "erro_tipo", fmt.Sprintf("%T", err))
 		_ = r.repo.IncrementarFalhaTarefa(ctx, t.ID, "json inválido: "+err.Error(), time.Now().Add(24*time.Hour))
 		return
 	}
@@ -158,19 +164,32 @@ func (r *OutboxRelay) processarUmaTarefa(ctx context.Context, t alerta.TarefaOut
 		routingKey = r.topico
 	}
 
-	// Publica no broker com Publisher Confirms
-	ctxPub, cancelPub := context.WithTimeout(ctx, 3*time.Second)
+	// Continua o trace original da requisição através da outbox persistida.
+	ctxPai := otel.GetTextMapPropagator().Extract(ctx, propagation.MapCarrier{
+		"traceparent": env.Traceparent,
+		"tracestate":  env.TraceState,
+	})
+	ctxPub, span := otel.Tracer("botao-panico/outbox").Start(ctxPai, "rabbitmq publish",
+		trace.WithSpanKind(trace.SpanKindProducer),
+		trace.WithAttributes(
+			attribute.String("messaging.system", "rabbitmq"),
+			attribute.String("messaging.destination.name", routingKey),
+			attribute.String("messaging.operation.type", "publish"),
+		),
+	)
+	defer span.End()
+	ctxPub, cancelPub := context.WithTimeout(ctxPub, 3*time.Second)
 	err := r.publicador.Publicar(ctxPub, routingKey, env)
 	cancelPub()
 
 	if err != nil {
+		span.SetStatus(codes.Error, "message publish failed")
 		proximaTentativa := calcularBackoff(t.Tentativas)
 		slog.Warn("falha ao publicar tarefa no rabbitmq; agendando retentativa",
 			"tarefa_id", t.ID,
-			"alerta_id", t.AlertaID,
 			"tentativa", t.Tentativas+1,
 			"proxima_em", proximaTentativa.Format(time.RFC3339),
-			"erro", err.Error(),
+			"erro_tipo", fmt.Sprintf("%T", err),
 		)
 		if r.metricas != nil {
 			r.metricas.RegistrarPublicacaoRabbitMQ("panico.eventos", routingKey, "erro")
@@ -187,17 +206,14 @@ func (r *OutboxRelay) processarUmaTarefa(ctx context.Context, t alerta.TarefaOut
 	if err := r.repo.MarcarTarefaPublicada(ctx, t.ID); err != nil {
 		slog.Error("erro ao marcar tarefa como publicada no sqlite",
 			"tarefa_id", t.ID,
-			"alerta_id", t.AlertaID,
-			"erro", err,
+			"erro_tipo", fmt.Sprintf("%T", err),
 		)
 		return
 	}
 
 	slog.Info("tarefa outbox publicada e confirmada no rabbitmq",
 		"tarefa_id", t.ID,
-		"alerta_id", t.AlertaID,
 		"evento", env.Evento,
-		"id_evento", env.IDEvento,
 		"correlation_id", env.CorrelationID,
 		"routing_key", routingKey,
 	)

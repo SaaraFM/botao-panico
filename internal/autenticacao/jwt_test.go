@@ -116,6 +116,17 @@ func TestVerificar_RejeitaTokenExpirado(t *testing.T) {
 	assert.ErrorIs(t, err, autenticacao.ErrTokenExpirado)
 }
 
+func TestVerificar_RejeitaTokenSemExpiracao(t *testing.T) {
+	segredo := []byte("segredo-jwt-para-testes-123456")
+	token, err := autenticacao.Assinar(autenticacao.Claims{
+		RegisteredClaims: jwt.RegisteredClaims{Subject: "usuaria-123"},
+	}, segredo)
+	require.NoError(t, err)
+
+	_, err = autenticacao.Verificar(token, segredo)
+	assert.ErrorIs(t, err, jwt.ErrTokenRequiredClaimMissing)
+}
+
 func TestVerificar_RejeitaFormatoInvalido(t *testing.T) {
 	for _, caso := range []string{"", "abc", "a.b", "a.b.c.d"} {
 		_, err := autenticacao.Verificar(caso, []byte("segredo-1234567890"))

@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -12,6 +13,11 @@ import (
 
 	"github.com/plataforma-mulher/botao-panico/internal/discovery"
 	"github.com/plataforma-mulher/botao-panico/internal/observabilidade"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Rota associa um prefixo de caminho HTTP a um serviço registrado no Discovery.
@@ -25,6 +31,25 @@ type Gateway struct {
 	Rotas       []Rota
 	Discovery   *discovery.Cliente
 	Balanceador Balanceador
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+		w.ResponseWriter.WriteHeader(status)
+	}
+}
+
+func (w *statusWriter) Write(body []byte) (int, error) {
+	if w.status == 0 {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(body)
 }
 
 // Novo cria um API Gateway configurado com suas rotas, cliente de discovery e balanceador.
@@ -92,24 +117,45 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	corrID := observabilidade.ExtrairOuGerarCorrelationID(r.Header.Get("X-Correlation-ID"))
-	tp := observabilidade.ExtrairOuGerarTraceparent(r.Header.Get("traceparent"))
+	routePath := observabilidade.NormalizarRota(r.URL.Path)
+	ctxExtraido := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+	ctxReq, span := otel.Tracer("botao-panico/gateway").Start(ctxExtraido, "gateway.proxy",
+		trace.WithSpanKind(trace.SpanKindServer),
+		trace.WithAttributes(
+			attribute.String("http.request.method", r.Method),
+			attribute.String("http.route", routePath),
+			attribute.String("service.name", rota.Servico),
+		),
+	)
+	defer span.End()
+	ctxReq, spanCliente := otel.Tracer("botao-panico/gateway").Start(ctxReq, "HTTP proxy",
+		trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(attribute.String("server.address", alvoURL.Host)),
+	)
+	defer spanCliente.End()
 
-	slog.Info("gateway: encaminhando requisição",
+	attrs := []any{
 		"correlation_id", corrID,
-		"traceparent", tp,
 		"metodo", r.Method,
-		"caminho", r.URL.Path,
+		"rota", routePath,
 		"servico", rota.Servico,
 		"instancia", alvo,
-	)
+	}
+	if spanCliente.SpanContext().IsValid() {
+		attrs = append(attrs, "trace_id", spanCliente.SpanContext().TraceID().String())
+	}
+	slog.Info("gateway: encaminhando requisição", attrs...)
 
-	ctxReq, cancelar := context.WithTimeout(r.Context(), 10*time.Second)
+	ctxReq, cancelar := context.WithTimeout(ctxReq, 10*time.Second)
 	defer cancelar()
 
 	reqSaida := r.Clone(ctxReq)
 	reqSaida.Header.Set("X-Correlation-ID", corrID)
 	reqSaida.Header.Set("X-Request-ID", corrID)
-	reqSaida.Header.Set("traceparent", tp)
+	otel.GetTextMapPropagator().Inject(ctxReq, propagation.HeaderCarrier(reqSaida.Header))
+	if reqSaida.Header.Get("traceparent") == "" {
+		reqSaida.Header.Set("traceparent", observabilidade.ObterTraceparent(ctxReq))
+	}
 
 	proxy := httputil.NewSingleHostReverseProxy(alvoURL)
 	proxy.Transport = &http.Transport{
@@ -119,9 +165,19 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ResponseHeaderTimeout: 10 * time.Second,
 	}
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
-		slog.Error("gateway: erro no proxy reverso", "correlation_id", corrID, "alvo", alvo, "erro", err)
+		slog.Error("gateway: erro no proxy reverso", "correlation_id", corrID, "alvo", alvo, "erro_tipo", fmt.Sprintf("%T", err))
 		w.Header().Set("Content-Type", "application/json")
 		http.Error(w, `{"erro":"instância de destino indisponível"}`, http.StatusBadGateway)
 	}
-	proxy.ServeHTTP(w, reqSaida)
+	rec := &statusWriter{ResponseWriter: w}
+	proxy.ServeHTTP(rec, reqSaida)
+	if rec.status == 0 {
+		rec.status = http.StatusOK
+	}
+	spanCliente.SetAttributes(attribute.Int("http.response.status_code", rec.status))
+	span.SetAttributes(attribute.Int("http.response.status_code", rec.status))
+	if rec.status >= http.StatusBadRequest {
+		spanCliente.SetStatus(codes.Error, http.StatusText(rec.status))
+		span.SetStatus(codes.Error, http.StatusText(rec.status))
+	}
 }

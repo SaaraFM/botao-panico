@@ -12,6 +12,10 @@ import (
 	"github.com/plataforma-mulher/botao-panico/internal/notificacao"
 	"github.com/plataforma-mulher/botao-panico/internal/observabilidade"
 	amqp "github.com/rabbitmq/amqp091-go"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // ConsumidorNotificacoes (Consumidor A) é o worker responsável por processar as notificações
@@ -128,6 +132,16 @@ func (c *ConsumidorNotificacoes) loop(entregas <-chan amqp.Delivery) {
 
 func (c *ConsumidorNotificacoes) processarUmaEntrega(entrega amqp.Delivery) {
 	inicio := time.Now()
+	ctxPai := extrairContextoAMQP(c.ctx, entrega.Headers)
+	ctxTrace, span := otel.Tracer("botao-panico/consumer").Start(ctxPai, "rabbitmq consume notifications",
+		trace.WithSpanKind(trace.SpanKindConsumer),
+		trace.WithAttributes(
+			attribute.String("messaging.system", "rabbitmq"),
+			attribute.String("messaging.destination.name", c.fila),
+			attribute.String("messaging.operation.type", "process"),
+		),
+	)
+	defer span.End()
 
 	// 1. Decodificação do envelope padronizado (EVENTOS.md)
 	var env alerta.Envelope
@@ -164,19 +178,18 @@ func (c *ConsumidorNotificacoes) processarUmaEntrega(entrega amqp.Delivery) {
 
 	slog.Info("mensagem recebida pelo consumidor de notificações",
 		"evento", env.Evento,
-		"id_evento", env.IDEvento,
 		"correlation_id", corrID,
-		"alerta_id", alertaID,
 		"delivery_tag", entrega.DeliveryTag,
 	)
 
 	// 2. Processa as notificações do alerta no SQLite com Correlation ID injetado no context
-	ctxProc, cancelProc := context.WithTimeout(c.ctx, 10*time.Second)
+	ctxProc, cancelProc := context.WithTimeout(ctxTrace, 10*time.Second)
 	defer cancelProc()
 	ctxProc = observabilidade.InjetarCorrelationID(ctxProc, corrID)
 
 	err := c.servico.ProcessarTarefaNotificacao(ctxProc, alertaID)
 	if err != nil {
+		span.SetStatus(codes.Error, "notification processing failed")
 		c.mu.Lock()
 		c.tentativas[alertaID]++
 		tent := c.tentativas[alertaID]
@@ -184,7 +197,6 @@ func (c *ConsumidorNotificacoes) processarUmaEntrega(entrega amqp.Delivery) {
 
 		if tent >= 3 {
 			slog.Error("limite de retentativas excedido; encaminhando mensagem para a DLQ",
-				"alerta_id", alertaID,
 				"correlation_id", corrID,
 				"tentativas", tent,
 				"erro", err.Error(),
@@ -197,7 +209,6 @@ func (c *ConsumidorNotificacoes) processarUmaEntrega(entrega amqp.Delivery) {
 		}
 
 		slog.Warn("erro ao processar notificações do alerta; devolvendo à fila (NACK com requeue)",
-			"alerta_id", alertaID,
 			"correlation_id", corrID,
 			"tentativa", tent,
 			"erro", err.Error(),
@@ -213,7 +224,6 @@ func (c *ConsumidorNotificacoes) processarUmaEntrega(entrega amqp.Delivery) {
 	if c.emailDemo != nil {
 		if errEmail := c.emailDemo.EnviarAlertaDemonstrativo(ctxProc, alertaID); errEmail != nil {
 			slog.Warn("falha ao enviar e-mail demonstrativo; alerta preservado",
-				"alerta_id", alertaID,
 				"correlation_id", corrID,
 				"erro", errEmail.Error(),
 			)
@@ -227,7 +237,8 @@ func (c *ConsumidorNotificacoes) processarUmaEntrega(entrega amqp.Delivery) {
 
 	// 5. ACK (Acknowledgement) manual após gravação e sucesso no banco:
 	if err := entrega.Ack(false); err != nil {
-		slog.Error("falha ao enviar ACK no rabbitmq", "alerta_id", alertaID, "correlation_id", corrID, "erro", err)
+		span.SetStatus(codes.Error, "message acknowledgement failed")
+		slog.Error("falha ao enviar ACK no rabbitmq", "correlation_id", corrID, "erro_tipo", fmt.Sprintf("%T", err))
 		return
 	}
 
@@ -237,9 +248,7 @@ func (c *ConsumidorNotificacoes) processarUmaEntrega(entrega amqp.Delivery) {
 
 	slog.Info("notificações processadas e confirmadas com sucesso (ACK manual)",
 		"evento", env.Evento,
-		"id_evento", env.IDEvento,
 		"correlation_id", corrID,
-		"alerta_id", alertaID,
 		"duracao_ms", time.Since(inicio).Milliseconds(),
 	)
 }

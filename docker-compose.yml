@@ -10,6 +10,14 @@
 #   docker compose down                   # Encerra preservando os volumes
 
 services:
+  jaeger:
+    image: cr.jaegertracing.io/jaegertracing/jaeger:2.23.0
+    container_name: botao-panico-jaeger
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:16686:16686"
+      - "127.0.0.1:4317:4317"
+
   rabbitmq:
     image: rabbitmq:3-management
     container_name: botao-panico-rabbitmq
@@ -49,9 +57,11 @@ services:
       AMQP_URL: "amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASS:-guest}@rabbitmq:5672/"
       EXIGIR_AUTENTICACAO: "${EXIGIR_AUTENTICACAO:-false}"
       PANIC_SERVICE_KEY: "${PANIC_SERVICE_KEY:-}"
-      ACEITAR_CHAVE_ESTATICA: "${ACEITAR_CHAVE_ESTATICA:-true}"
+      ACEITAR_CHAVE_ESTATICA: "${ACEITAR_CHAVE_ESTATICA:-false}"
       JWT_SECRET: "${JWT_SECRET:-}"
       JWT_ISSUER: "${JWT_ISSUER:-}"
+      JWT_SUBJECTS: "${JWT_SUBJECTS:-}"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-jaeger:4317}"
       EXTERNAL_API_URL: "${EXTERNAL_API_URL:-https://nominatim.openstreetmap.org}"
       EXTERNAL_API_TIMEOUT: "${EXTERNAL_API_TIMEOUT:-3s}"
       EXTERNAL_API_RETRY_MAX: "${EXTERNAL_API_RETRY_MAX:-2}"

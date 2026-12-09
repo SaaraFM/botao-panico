@@ -10,6 +10,11 @@ import (
 
 	"github.com/plataforma-mulher/botao-panico/internal/autenticacao"
 	"github.com/plataforma-mulher/botao-panico/internal/observabilidade"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // gravadorStatus armazena o status HTTP e a quantidade de bytes enviados para observabilidade.
@@ -43,41 +48,60 @@ func LoggingMiddleware(proximo http.Handler, metricas ...*observabilidade.Metric
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		inicio := time.Now()
+		rota := observabilidade.NormalizarRota(r.URL.Path)
 
 		corrID := r.Header.Get("X-Correlation-ID")
 		if corrID == "" {
 			corrID = r.Header.Get("X-Request-ID")
 		}
 		corrID = observabilidade.ExtrairOuGerarCorrelationID(corrID)
-		traceparent := observabilidade.ExtrairOuGerarTraceparent(r.Header.Get("traceparent"))
+		ctxExtraido := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+		ctxComRastreio := observabilidade.InjetarCorrelationID(ctxExtraido, corrID)
+		ctxComRastreio, span := otel.Tracer("botao-panico/http").Start(
+			ctxComRastreio,
+			r.Method+" "+rota,
+			trace.WithSpanKind(trace.SpanKindServer),
+			trace.WithAttributes(
+				attribute.String("http.request.method", r.Method),
+				attribute.String("http.route", rota),
+			),
+		)
+		defer span.End()
+		traceparent := observabilidade.ObterTraceparent(ctxComRastreio)
 
 		w.Header().Set("X-Request-ID", corrID)
 		w.Header().Set("X-Correlation-ID", corrID)
-		w.Header().Set("traceparent", traceparent)
 
-		ctxComRastreio := observabilidade.InjetarCorrelationID(r.Context(), corrID)
-		ctxComRastreio = observabilidade.InjetarTraceparent(ctxComRastreio, traceparent)
+		otel.GetTextMapPropagator().Inject(ctxComRastreio, propagation.HeaderCarrier(w.Header()))
+		w.Header().Set("traceparent", traceparent)
 		r = r.WithContext(ctxComRastreio)
 
 		rec := &gravadorStatus{ResponseWriter: w, status: http.StatusOK}
 		proximo.ServeHTTP(rec, r)
 
 		duracao := time.Since(inicio)
-
-		if m != nil {
-			m.RegistrarRequisicaoHTTP(r.Method, r.URL.Path, rec.status, duracao.Seconds())
+		span.SetAttributes(attribute.Int("http.response.status_code", rec.status))
+		if rec.status >= http.StatusBadRequest {
+			span.SetStatus(codes.Error, http.StatusText(rec.status))
 		}
 
-		slog.Info("http_request",
+		if m != nil {
+			m.RegistrarRequisicaoHTTP(r.Method, rota, rec.status, duracao.Seconds())
+		}
+
+		attrs := []any{
 			"correlation_id", corrID,
 			"request_id", corrID,
-			"traceparent", traceparent,
 			"metodo", r.Method,
-			"rota", r.URL.Path,
+			"rota", rota,
 			"status", rec.status,
 			"duracao_ms", duracao.Milliseconds(),
 			"bytes", rec.bytes,
-		)
+		}
+		if span.SpanContext().IsValid() {
+			attrs = append(attrs, "trace_id", span.SpanContext().TraceID().String())
+		}
+		slog.Info("http_request", attrs...)
 	})
 }
 
@@ -137,7 +161,7 @@ func (s *Servidor) autenticar(proximo http.HandlerFunc) http.HandlerFunc {
 func (s *Servidor) autenticarComEscopo(escopo string, proximo http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// Se nenhuma credencial foi configurada nesta instância (ex.: dev/testes locais sem auth), repassa
-		if (!s.aceitarChaveEstatica || s.chaveServico == "") && len(s.jwtSegredo) == 0 {
+		if s.chaveServico == "" && len(s.jwtSegredo) == 0 {
 			proximo(w, r)
 			return
 		}
@@ -167,8 +191,16 @@ func (s *Servidor) autenticarComEscopo(escopo string, proximo http.HandlerFunc) 
 						responderNaoAutorizado(w, "token de acesso inválido ou expirado")
 						return
 					}
-					if s.jwtIssuer != "" && claims.Issuer != s.jwtIssuer {
+					if s.jwtIssuer == "" || claims.Issuer != s.jwtIssuer {
 						responderNaoAutorizado(w, "token de acesso emitido por emissor não reconhecido")
+						return
+					}
+					if claims.Subject == "" {
+						responderNaoAutorizado(w, "token de acesso sem identidade de sujeito")
+						return
+					}
+					if _, permitido := s.jwtSubjects[claims.Subject]; !permitido {
+						responderNaoAutorizado(w, "identidade de sujeito não autorizada")
 						return
 					}
 					if escopo != "" && !claims.HasScope(escopo) {

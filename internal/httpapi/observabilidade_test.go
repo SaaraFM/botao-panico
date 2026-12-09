@@ -1,8 +1,10 @@
 package httpapi_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +16,22 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestLoggingMiddlewareNormalizaRotaAntesDeRegistrar(t *testing.T) {
+	var saida bytes.Buffer
+	loggerAnterior := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&saida, nil)))
+	t.Cleanup(func() { slog.SetDefault(loggerAnterior) })
+
+	h := httpapi.NovoServidor(&fakeServicoAlertas{}).Rotas()
+	req := httptest.NewRequest(http.MethodGet, "/alertas/alerta-privado-123", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, saida.String(), `"rota":"/alertas/:id"`)
+	assert.NotContains(t, saida.String(), "alerta-privado-123")
+}
 
 // fakeServicoAlertas implementa a interface httpapi.ServicoAlertas para testes de API
 type fakeServicoAlertas struct {

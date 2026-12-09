@@ -36,6 +36,8 @@ type Envelope struct {
 	Versao        int         `json:"versao"`
 	IDEvento      string      `json:"id_evento"`
 	CorrelationID string      `json:"correlation_id,omitempty"` // Rastreamento ponta a ponta
+	Traceparent   string      `json:"traceparent,omitempty"`    // Contexto W3C para o fluxo assíncrono
+	TraceState    string      `json:"tracestate,omitempty"`     // Estado de tracers distribuídos
 	EmitidoEm     time.Time   `json:"emitido_em"`
 	Dados         DadosEvento `json:"dados"`
 }
